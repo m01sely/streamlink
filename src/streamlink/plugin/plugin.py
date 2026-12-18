@@ -10,14 +10,13 @@ from contextlib import suppress
 from functools import partial
 from typing import TYPE_CHECKING, Any, ClassVar, Literal, NamedTuple, TypeVar
 
-import requests.cookies
-
 import streamlink.utils.args
 import streamlink.utils.times
 from streamlink.cache import Cache
 from streamlink.exceptions import FatalPluginError, NoStreamsError, PluginError
 from streamlink.logger import getLogger
 from streamlink.options import Argument, Arguments, Options
+from streamlink.session.http_models import create_cookie
 from streamlink.stream.stream import Stream
 
 
@@ -604,7 +603,7 @@ class Plugin(abc.ABC, metaclass=_PluginMeta):
 
         for key, value in self.cache.get_all().items():
             if key.startswith("__cookie"):
-                cookie = requests.cookies.create_cookie(**value)
+                cookie = create_cookie(**value)
                 self.session.http.cookies.set_cookie(cookie)
                 restored.append(cookie.name)
 
@@ -628,7 +627,7 @@ class Plugin(abc.ABC, metaclass=_PluginMeta):
 
         for key, value in sorted(self.cache.get_all().items(), key=operator.itemgetter(0), reverse=True):
             if key.startswith("__cookie"):
-                cookie = requests.cookies.create_cookie(**value)
+                cookie = create_cookie(**value)
                 if cookie_filter(cookie):
                     del self.session.http.cookies[cookie.name]
                     self.cache.set(key, None, 0)

@@ -19,10 +19,9 @@ from tests.resources import text, xml
 if TYPE_CHECKING:
     from collections.abc import Generator, Iterator
 
-    import requests_mock as rm
-
     from streamlink.session import Streamlink
     from streamlink.stream.dash import DASHStreamReader
+    from tests import http_mock as rm
 
 
 does_not_raise = nullcontext()

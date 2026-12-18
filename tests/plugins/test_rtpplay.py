@@ -10,9 +10,8 @@ from tests.resources import text
 
 
 if TYPE_CHECKING:
-    from requests_mock import Mocker
-
     from streamlink import Streamlink
+    from tests.http_mock import Mocker
 
 
 class TestPluginCanHandleUrlRTPPlay(PluginCanHandleUrl):

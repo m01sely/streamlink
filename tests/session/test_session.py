@@ -16,9 +16,8 @@ from streamlink.stream.http import HTTPStream
 
 
 if TYPE_CHECKING:
-    import requests_mock as rm
-
     from streamlink.session import Streamlink
+    from tests import http_mock as rm
 
 
 PATH_TESTPLUGINS = Path(tests.plugin.__path__[0])

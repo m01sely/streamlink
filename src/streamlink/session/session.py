@@ -44,7 +44,7 @@ class Streamlink:
                              if the pre-built plugin JSON metadata is not available (e.g. in editable installs) or is invalid.
         """
 
-        #: An instance of Streamlink's :class:`requests.Session` subclass.
+        #: An instance of Streamlink's :class:`curl_cffi.requests.Session` subclass.
         #: Used for any kind of HTTP request made by plugin and stream implementations.
         self.http: HTTPSession = HTTPSession()
 

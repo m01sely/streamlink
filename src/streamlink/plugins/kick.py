@@ -13,8 +13,9 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass, replace as dataclass_replace
-from ssl import OP_NO_TICKET
 from typing import ClassVar
+
+from curl_cffi import CurlOpt
 
 from streamlink.exceptions import NoStreamsError
 from streamlink.logger import getLogger
@@ -126,11 +127,11 @@ class KickHLSStream(HLSStream):
 
 
 class KickAdapter(SSLContextAdapter):
-    def get_ssl_context(self):
-        ctx = super().get_ssl_context()
-        ctx.options &= ~OP_NO_TICKET
+    def get_curl_options(self, verify=True):
+        options = super().get_curl_options(verify)
+        options[CurlOpt.SSL_ENABLE_TICKET] = 1
 
-        return ctx
+        return options
 
 
 @pluginmatcher(

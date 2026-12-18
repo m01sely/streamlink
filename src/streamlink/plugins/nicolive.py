@@ -16,7 +16,7 @@ from threading import Event
 from typing import TYPE_CHECKING
 from urllib.parse import urljoin
 
-from requests.exceptions import HTTPError
+from curl_cffi.requests.exceptions import HTTPError
 
 from streamlink.exceptions import StreamError
 from streamlink.logger import getLogger

@@ -121,6 +121,11 @@ class StreamlinkOptions(Options):
           - ``str | tuple | None``
           - ``None``
           - TLS/SSL certificate to use, can be either a .pem file (``str``) or a .crt/.key pair (``tuple``)
+        * - http-impersonate
+          - ``str | None``
+          - ``None``
+          - Web browser whose TLS and HTTP/2 fingerprints and default headers are impersonated by all HTTP/HTTPS
+            requests, e.g. ``chrome`` or ``firefox147``
         * - http-timeout
           - ``float``
           - ``20.0``
@@ -404,6 +409,9 @@ class StreamlinkOptions(Options):
     def _set_http_attr(self, key, value):
         setattr(self.session.http, self._OPTIONS_HTTP_ATTRS[key], value)
 
+    def _set_http_impersonate(self, _, value):
+        self.session.http.set_impersonate(value)
+
     def _set_http_disable_dh(self, key, value):
         self.session.http.disable_dh(disable=bool(value))
         self.set_explicit(key, value)
@@ -439,6 +447,7 @@ class StreamlinkOptions(Options):
         "http-ssl-verify": "verify",
         "http-trust-env": "trust_env",
         "http-timeout": "timeout",
+        "http-impersonate": "impersonate",
     }
 
     _MAP_GETTERS: ClassVar[Mapping[str, Callable[[StreamlinkOptions, str], Any]]] = {
@@ -451,6 +460,7 @@ class StreamlinkOptions(Options):
         "http-ssl-verify": _get_http_attr,
         "http-trust-env": _get_http_attr,
         "http-timeout": _get_http_attr,
+        "http-impersonate": _get_http_attr,
     }
 
     _MAP_SETTERS: ClassVar[Mapping[str, Callable[[StreamlinkOptions, str, Any], None]]] = {
@@ -468,6 +478,7 @@ class StreamlinkOptions(Options):
         "http-ssl-verify": _set_http_attr,
         "http-trust-env": _set_http_attr,
         "http-timeout": _set_http_attr,
+        "http-impersonate": _set_http_impersonate,
         "hls-duration": _factory_set_deprecated("stream-segmented-duration", float),
         "hls-segment-queue-threshold": _factory_set_deprecated("stream-segmented-queue-deadline", float),
     }

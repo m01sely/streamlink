@@ -9,9 +9,8 @@ from streamlink_cli.utils.versioncheck import check_version, get_latest, log
 
 
 if TYPE_CHECKING:
-    import requests_mock as rm
-
     from streamlink.session import Streamlink
+    from tests import http_mock as rm
 
 
 @pytest.fixture(autouse=True)

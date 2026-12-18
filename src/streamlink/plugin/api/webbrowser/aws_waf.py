@@ -5,10 +5,10 @@ from typing import TYPE_CHECKING
 from urllib.parse import urlparse
 
 import trio
-from requests.cookies import RequestsCookieJar
 
 from streamlink.compat import BaseExceptionGroup
 from streamlink.logger import getLogger
+from streamlink.session.http_models import Cookies
 from streamlink.webbrowser.cdp import CDPClient
 
 
@@ -78,7 +78,7 @@ class AWSWAF:
             return False
 
         domain = urlparse(url).hostname
-        cookiejar = RequestsCookieJar()
+        cookiejar = Cookies()
         cookiejar.set(
             *data.split("=", 1),
             domain="" if not domain else f".{domain}",

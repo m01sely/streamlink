@@ -30,7 +30,7 @@ from streamlink.utils.random import CHOICES_HEX_LOWER, random_token
 if TYPE_CHECKING:
     from collections.abc import Iterator
 
-    from requests import Response
+    from streamlink.session.http_models import Response
 
 
 log = getLogger(__name__)

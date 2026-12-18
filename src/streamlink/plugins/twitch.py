@@ -26,10 +26,10 @@ from dataclasses import dataclass, replace as dataclass_replace
 from datetime import timedelta
 from json import dumps as json_dumps
 from random import random
-from typing import TYPE_CHECKING, ClassVar, cast
+from typing import TYPE_CHECKING, ClassVar
 from urllib.parse import urlparse
 
-from requests.exceptions import HTTPError
+from curl_cffi.requests.exceptions import HTTPError
 
 from streamlink.exceptions import NoStreamsError, PluginError
 from streamlink.logger import getLogger
@@ -321,7 +321,7 @@ class UsherService:
 
         req = self.session.http.prepare_new_request(url=url, params=params)
 
-        return cast("str", req.url)
+        return req.url
 
     def channel(self, channel: str, **extra_params) -> str:
         with suppress(PluginError):

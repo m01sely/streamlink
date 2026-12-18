@@ -1,48 +1,32 @@
 from __future__ import annotations
 
-import socket
-import ssl
 from contextlib import closing, nullcontext
-from operator import itemgetter
 from socket import AF_INET, AF_INET6
-from ssl import SSLContext
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
 from unittest.mock import Mock, PropertyMock, call
 
 import freezegun
 import pytest
-import requests
-import requests_mock as rm
-import urllib3
-from requests.adapters import HTTPAdapter
-from urllib3.connection import HTTPConnection
-from urllib3.response import HTTPResponse
+from curl_cffi import CurlOpt
+from curl_cffi.requests.exceptions import Timeout
 
 from streamlink.exceptions import PluginError, StreamlinkDeprecationWarning
 from streamlink.packages.requests_file import FileAdapter
-from streamlink.session.http import (
-    HTTPSession,
-    SSLContextAdapter,
-    TLSNoDHAdapter,
-    TLSSecLevel1Adapter,
-    urllib3_set_socket_options,
-)
+from streamlink.session.http import HTTPSession, SSLContextAdapter, TLSNoDHAdapter, TLSSecLevel1Adapter
+from streamlink.session.http_models import HTTPAdapter, Request, Response
 from streamlink.session.http_useragents import DEFAULT
+from tests import http_mock as rm
 
 
 if TYPE_CHECKING:
     from pathlib import Path
 
-    from streamlink import Streamlink
-
 
 does_not_raise = nullcontext()
 
-_original_allowed_gai_family = urllib3.util.connection.allowed_gai_family
 
-
-class TestUrllib3Overrides:
+class TestURLEncoding:
     # noinspection PyNestedDecorators
     @pytest.fixture(scope="class")
     @classmethod
@@ -110,48 +94,9 @@ class TestUrllib3Overrides:
         ],
     )
     def test_encode_invalid_chars(self, httpsession: HTTPSession, url: str, expected: str):
-        req = requests.Request(method="GET", url=url)
+        req = Request(method="GET", url=url)
         prep = httpsession.prepare_request(req)
         assert prep.url == expected
-
-    @pytest.mark.parametrize(
-        ("sock", "options", "expected"),
-        [
-            pytest.param(
-                {},
-                [],
-                [],
-                id="no-options",
-            ),
-            pytest.param(
-                {},
-                [(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)],
-                [(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)],
-                id="no-filters",
-            ),
-            # see set_interface() on darwin
-            pytest.param(
-                {},
-                [(socket.IPPROTO_IP, 25, 1), (socket.IPPROTO_IPV6, 125, 1)],
-                [(socket.IPPROTO_IP, 25, 1)],
-                id="inet-filter-ipproto-ipv6",
-            ),
-            # see set_interface() on darwin
-            pytest.param(
-                {"family": socket.AF_INET6},
-                [(socket.IPPROTO_IP, 25, 1), (socket.IPPROTO_IPV6, 125, 1)],
-                [(socket.IPPROTO_IPV6, 125, 1)],
-                id="inet6-filter-ipproto-ip",
-            ),
-        ],
-    )
-    def test_set_socket_options(self, sock: dict, options: list, expected: list):
-        sock.setdefault("family", socket.AF_INET)
-        sock.setdefault("type", socket.SOCK_STREAM)
-        sock.setdefault("proto", socket.IPPROTO_TCP)
-        mock_socket = Mock(**sock)
-        urllib3_set_socket_options(mock_socket, options)
-        assert mock_socket.setsockopt.call_args_list == [call(*item) for item in expected]
 
 
 class TestHTTPSession:
@@ -168,7 +113,7 @@ class TestHTTPSession:
         method = getattr(session, verb)
         assert callable(method)
         res = method("http://localhost")
-        assert isinstance(res, requests.Response)
+        assert isinstance(res, Response)
         assert res.text == "OK"
         assert mocked.call_count == 1
 
@@ -207,50 +152,33 @@ class TestHTTPSession:
         session_two = HTTPSession()
         requests_mock.register_uri("GET", "http://localhost/path")
         session_two.headers.update({"User-Agent": "foo"})
-        session_two.params.update({"one": "two"})
+        session_two.params.update({"one": "two"})  # type: ignore[union-attr, ty:missing-union-attribute]
         res = session_one.get(
             "http://localhost/path",
             headers={"User-Agent": "bar", "X-Foo": "bar"},
             params=params,
             session=session_two,
         )
+        assert res.request is not None
         assert res.request.headers["User-Agent"] == "foo"
         assert res.request.headers["X-Foo"] == "bar"
         assert res.request.url == expected
 
     def test_read_timeout(self, monkeypatch: pytest.MonkeyPatch):
         mock_sleep = Mock()
-        mock_request = Mock(side_effect=requests.Timeout)
+        mock_request = Mock(side_effect=Timeout("timeout", 0))
         monkeypatch.setattr("streamlink.session.http.time", SimpleNamespace(sleep=mock_sleep))
-        monkeypatch.setattr("streamlink.session.http.Session.request", mock_request)
+        monkeypatch.setattr("streamlink.session.http.HTTPSession._request_following_redirects", mock_request)
 
         session = HTTPSession()
         with pytest.raises(PluginError, match=r"^Unable to open URL: http://localhost/") as err:
             session.get("http://localhost/", timeout=123, retries=3, retry_backoff=2, retry_max_backoff=5)
         oerr = getattr(err.value, "err", None)
-        assert isinstance(oerr, requests.Timeout)
+        assert isinstance(oerr, Timeout)
         assert err.value.__context__ is oerr
 
-        assert mock_request.call_args_list == 4 * [
-            call(
-                "GET",
-                "http://localhost/",
-                params=None,
-                data=None,
-                headers=None,
-                cookies=None,
-                files=None,
-                auth=None,
-                timeout=123,
-                allow_redirects=True,
-                proxies=None,
-                hooks=None,
-                stream=None,
-                verify=None,
-                cert=None,
-                json=None,
-            ),
-        ]
+        assert mock_request.call_count == 4
+        assert all(item.kwargs["timeout"] == 123 for item in mock_request.call_args_list)
         assert mock_sleep.call_args_list == [
             call(2),
             call(4),
@@ -284,9 +212,9 @@ class TestHTTPSession:
     )
     def test_json(self, monkeypatch: pytest.MonkeyPatch, encoding: str, override: str | None):
         mock_content = PropertyMock(return_value='{"test": "Α and Ω"}'.encode(encoding))  # ruff: ignore[ambiguous-unicode-character-string]
-        monkeypatch.setattr("requests.Response.content", mock_content)
+        monkeypatch.setattr("streamlink.session.http_models.Response.content", mock_content)
 
-        res = requests.Response()
+        res = Response()
         res.encoding = override
 
         assert HTTPSession.json(res) == {"test": "Α and Ω"}  # ruff: ignore[ambiguous-unicode-character-string]
@@ -361,266 +289,44 @@ class TestHTTPSession:
         assert res.encoding == expected
         assert res.text == "Bär"
 
-    # Linux
-    SOL_SOCKET = getattr(socket, "SOL_SOCKET", 1)
-    SO_BINDTODEVICE = getattr(socket, "SO_BINDTODEVICE", 25)
-
-    # Darwin
-    IPPROTO_IP = getattr(socket, "IPPROTO_IP", 0)
-    IPPROTO_IPV6 = getattr(socket, "IPPROTO_IPV6", 41)
-    IP_BOUND_IF = getattr(socket, "IP_BOUND_IF", 25)
-    IPV6_BOUND_IF = getattr(socket, "IPV6_BOUND_IF", 125)
-
     @pytest.mark.parametrize(
-        ("interface", "source_address", "socket_options", "log"),
+        ("interface", "expected"),
         [
-            pytest.param(
-                None,
-                None,
-                None,
-                [],
-                id="none",
-            ),
-            pytest.param(
-                "",
-                None,
-                None,
-                [],
-                id="empty",
-            ),
-            pytest.param(
-                "0.0.0.0",
-                ("0.0.0.0", 0),
-                None,
-                [],
-                id="ipv4",
-            ),
-            pytest.param(
-                "::1",
-                ("::1", 0),
-                None,
-                [],
-                id="ipv6",
-            ),
-            pytest.param(
-                "my-interface",
-                None,
-                [
-                    *HTTPConnection.default_socket_options,
-                    (SOL_SOCKET, SO_BINDTODEVICE, b"my-interface"),
-                ],
-                [],
-                id="linux-iface",
-                marks=pytest.mark.linux_only,
-            ),
-            pytest.param(
-                "if!my-interface",
-                None,
-                [
-                    *HTTPConnection.default_socket_options,
-                    (SOL_SOCKET, SO_BINDTODEVICE, b"my-interface"),
-                ],
-                [],
-                id="linux-iface-prefix",
-                marks=pytest.mark.linux_only,
-            ),
-            pytest.param(
-                "my-interface",
-                None,
-                [
-                    *HTTPConnection.default_socket_options,
-                    (IPPROTO_IP, IP_BOUND_IF, 1),
-                    (IPPROTO_IPV6, IPV6_BOUND_IF, 1),
-                ],
-                [],
-                id="darwin-iface",
-                marks=pytest.mark.darwin_only,
-            ),
-            pytest.param(
-                "if!my-interface",
-                None,
-                [
-                    *HTTPConnection.default_socket_options,
-                    (IPPROTO_IP, IP_BOUND_IF, 1),
-                    (IPPROTO_IPV6, IPV6_BOUND_IF, 1),
-                ],
-                [],
-                id="darwin-iface-prefix",
-                marks=pytest.mark.darwin_only,
-            ),
-            pytest.param(
-                "host!0.0.0.0",
-                ("0.0.0.0", 0),
-                None,
-                [],
-                id="unix-host-prefix",
-                marks=pytest.mark.posix_only,
-            ),
-            pytest.param(
-                "host!foo",
-                ("foo", 0),
-                None,
-                [],
-                id="unix-host-prefix-hostname",
-                marks=pytest.mark.posix_only,
-            ),
-            pytest.param(
-                "ifhost!my-interface!0.0.0.0",
-                ("0.0.0.0", 0),
-                [
-                    *HTTPConnection.default_socket_options,
-                    (SOL_SOCKET, SO_BINDTODEVICE, b"my-interface"),
-                ],
-                [],
-                id="linux-ifhost-prefix",
-                marks=pytest.mark.linux_only,
-            ),
-            pytest.param(
-                "ifhost!my-interface",
-                None,
-                [
-                    *HTTPConnection.default_socket_options,
-                    (SOL_SOCKET, SO_BINDTODEVICE, b"ifhost!my-interface"),
-                ],
-                [],
-                id="linux-ifhost-prefix-invalid",
-                marks=pytest.mark.linux_only,
-            ),
-            pytest.param(
-                "ifhost!my-interface!0.0.0.0",
-                ("0.0.0.0", 0),
-                [
-                    *HTTPConnection.default_socket_options,
-                    (IPPROTO_IP, IP_BOUND_IF, 1),
-                    (IPPROTO_IPV6, IPV6_BOUND_IF, 1),
-                ],
-                [],
-                id="darwin-ifhost-prefix",
-                marks=pytest.mark.darwin_only,
-            ),
-            pytest.param(
-                "ifhost!my-interface",
-                None,
-                None,
-                [
-                    ("streamlink.session.http", "error", "Invalid network interface name"),
-                ],
-                id="darwin-ifhost-prefix-invalid",
-                marks=pytest.mark.darwin_only,
-            ),
-            pytest.param(
-                "my-interface",
-                ("my-interface", 0),
-                None,
-                [],
-                id="win32-iface",
-                marks=pytest.mark.windows_only,
-            ),
-            pytest.param(
-                "ifhost!my-interface!0.0.0.0",
-                ("ifhost!my-interface!0.0.0.0", 0),
-                None,
-                [],
-                id="win32-prefix",
-                marks=pytest.mark.windows_only,
-            ),
+            pytest.param(None, None, id="none"),
+            pytest.param("", None, id="empty"),
+            pytest.param("0.0.0.0", "host!0.0.0.0", id="ipv4"),
+            pytest.param("::1", "host!::1", id="ipv6"),
+            pytest.param("my-interface", "if!my-interface", id="iface", marks=pytest.mark.posix_only),
+            pytest.param("if!my-interface", "if!my-interface", id="iface-prefix"),
+            pytest.param("host!foo", "host!foo", id="host-prefix"),
+            pytest.param("ifhost!my-interface!0.0.0.0", "ifhost!my-interface!0.0.0.0", id="ifhost-prefix"),
+            pytest.param("my-interface", "host!my-interface", id="win32-iface", marks=pytest.mark.windows_only),
         ],
     )
-    def test_set_interface(
-        self,
-        monkeypatch: pytest.MonkeyPatch,
-        caplog: pytest.LogCaptureFixture,
-        interface: str,
-        source_address: tuple | None,
-        socket_options: list[tuple] | None,
-        log: list,
-    ):
-        def _mock_socket_if_nametoindex(iface: str):
-            match iface:
-                case "my-interface":
-                    return 1
-                case _:
-                    raise OSError("Invalid network interface name")
-
-        monkeypatch.setattr("socket.if_nametoindex", _mock_socket_if_nametoindex)
-
+    def test_set_interface(self, interface: str | None, expected: str | None):
         session = HTTPSession()
-        session.mount("custom://", TLSNoDHAdapter())
-
-        a_http, a_https, a_custom, a_file = itemgetter("http://", "https://", "custom://", "file://")(session.adapters)
-        assert isinstance(a_http, HTTPAdapter)
-        assert isinstance(a_https, HTTPAdapter)
-        assert isinstance(a_custom, HTTPAdapter)
-        assert not isinstance(a_file, HTTPAdapter)
-
-        for adapter in a_http, a_https, a_custom:
-            assert adapter.poolmanager.connection_pool_kw.get("source_address") is None
-            assert adapter.poolmanager.connection_pool_kw.get("socket_options") is None
-
         session.set_interface(interface=interface)
-        for adapter in a_http, a_https, a_custom:
-            assert adapter.poolmanager.connection_pool_kw.get("source_address") == source_address
-            assert adapter.poolmanager.connection_pool_kw.get("socket_options") == socket_options
-        assert [(record.name, record.levelname, record.message) for record in caplog.records] == log
-
-        a_new = TLSNoDHAdapter()
-        assert a_new.poolmanager.connection_pool_kw.get("source_address") is None
-        assert a_new.poolmanager.connection_pool_kw.get("socket_options") is None
-        session.mount("new://", a_new)
-        assert a_new.poolmanager.connection_pool_kw.get("source_address") == source_address
-        assert a_new.poolmanager.connection_pool_kw.get("socket_options") == socket_options
-
-        session.set_interface(interface="")
-        for adapter in a_http, a_https, a_custom, a_new:
-            assert adapter.poolmanager.connection_pool_kw.get("source_address") is None
-            assert adapter.poolmanager.connection_pool_kw.get("socket_options") is None
-
+        assert session.interface == expected
         session.set_interface(interface=None)
-        for adapter in a_http, a_https, a_custom, a_new:
-            assert adapter.poolmanager.connection_pool_kw.get("source_address") is None
-            assert adapter.poolmanager.connection_pool_kw.get("socket_options") is None
+        assert session.interface is None
 
-        # doesn't raise
-        session.set_interface(interface=None)
-
-    def test_set_address_family(self, monkeypatch: pytest.MonkeyPatch):
+    def test_set_address_family(self):
         session = HTTPSession()
-        mock_urllib3_util_connection = Mock(allowed_gai_family=_original_allowed_gai_family)
-        monkeypatch.setattr("streamlink.session.http.urllib3_util_connection", mock_urllib3_util_connection)
-
-        assert mock_urllib3_util_connection.allowed_gai_family is _original_allowed_gai_family
-
+        assert CurlOpt.IPRESOLVE not in session.curl_options
         session.set_address_family(family=AF_INET)
-        assert mock_urllib3_util_connection.allowed_gai_family is not _original_allowed_gai_family
-        assert mock_urllib3_util_connection.allowed_gai_family() is AF_INET
-
-        session.set_address_family(family=None)
-        assert mock_urllib3_util_connection.allowed_gai_family is _original_allowed_gai_family
-
+        assert session.curl_options[CurlOpt.IPRESOLVE] == 1
         session.set_address_family(family=AF_INET6)
-        assert mock_urllib3_util_connection.allowed_gai_family is not _original_allowed_gai_family
-        assert mock_urllib3_util_connection.allowed_gai_family() is AF_INET6
-
+        assert session.curl_options[CurlOpt.IPRESOLVE] == 2
         session.set_address_family(family=None)
-        assert mock_urllib3_util_connection.allowed_gai_family is _original_allowed_gai_family
+        assert CurlOpt.IPRESOLVE not in session.curl_options
 
     def test_disable_dh(self):
         session = HTTPSession()
-
-        assert isinstance(session.adapters["https://"], HTTPAdapter)
-        assert not isinstance(session.adapters["https://"], TLSNoDHAdapter)
-
-        assert not session.adapters["https://"].poolmanager.connection_pool_kw.get("source_address")
-        session.adapters["https://"].poolmanager.connection_pool_kw.update(source_address=("0.0.0.0", 0))
-
+        assert type(session.adapters["https://"]) is HTTPAdapter
         session.disable_dh(disable=True)
-        assert isinstance(session.adapters["https://"], TLSNoDHAdapter)
-        assert session.adapters["https://"].poolmanager.connection_pool_kw.get("source_address") == ("0.0.0.0", 0)
-
+        assert type(session.adapters["https://"]) is TLSNoDHAdapter
         session.disable_dh(disable=False)
-        assert isinstance(session.adapters["https://"], HTTPAdapter)
-        assert not isinstance(session.adapters["https://"], TLSNoDHAdapter)
-        assert session.adapters["https://"].poolmanager.connection_pool_kw.get("source_address") == ("0.0.0.0", 0)
+        assert type(session.adapters["https://"]) is HTTPAdapter
 
 
 class TestRedirect:
@@ -703,14 +409,10 @@ class TestRedirect:
         requests_mock.get("https://one/", status_code=301, text="redirect", headers={"Location": f"{target}://two/"})
         resp = session.get("https://one/", allow_redirects=False)
         assert resp.text == "redirect"
-        assert (resp._next is not None) is has_next
+        assert (resp.next is not None) is has_next
         assert mocked.call_count == 0
 
     def test_no_redirect_file(self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
-        # fix macOS py310 failure: "UnicodeError: encoding with 'idna' codec failed (UnicodeError: label empty or too long)"
-        # caused by proxy bypass lookups, which is irrelevant for this
-        monkeypatch.setattr("requests.utils.should_bypass_proxies", Mock(return_value=True))
-
         monkeypatch.chdir(tmp_path)
         one = tmp_path / "one"
         two = tmp_path / "two"
@@ -814,88 +516,14 @@ class TestHTTPCookies:
 
 
 class TestHTTPAdapters:
-    @staticmethod
-    def _has_dh_ciphers(ssl_context: SSLContext):
-        return any(cipher["kea"] == "kx-dhe" for cipher in ssl_context.get_ciphers())
-
-    @staticmethod
-    def _has_weak_digest_ciphers(ssl_context: SSLContext):
-        return any(cipher["digest"] == "sha1" for cipher in ssl_context.get_ciphers())
-
-    def test_sslcontextadapter(self):
-        adapter = SSLContextAdapter()
-        ssl_context = adapter.poolmanager.connection_pool_kw.get("ssl_context")
-        assert isinstance(ssl_context, SSLContext)
-        assert self._has_dh_ciphers(ssl_context)
-        assert not self._has_weak_digest_ciphers(ssl_context)
-
-    def test_tlsnodhadapter(self):
-        adapter = TLSNoDHAdapter()
-        ssl_context = adapter.poolmanager.connection_pool_kw.get("ssl_context")
-        assert isinstance(ssl_context, SSLContext)
-        assert not self._has_dh_ciphers(ssl_context)
-        assert not self._has_weak_digest_ciphers(ssl_context)
-
-    def test_tlsseclevel1adapter(self):
-        adapter = TLSSecLevel1Adapter()
-        ssl_context = adapter.poolmanager.connection_pool_kw.get("ssl_context")
-        assert isinstance(ssl_context, SSLContext)
-        assert self._has_dh_ciphers(ssl_context)
-        assert self._has_weak_digest_ciphers(ssl_context)
-
-    @pytest.mark.parametrize("proxy", ["http", "socks4", "socks5"])
-    def test_proxymanager_ssl_context(self, proxy: str):
-        adapter = SSLContextAdapter()
-        proxymanager = adapter.proxy_manager_for(f"{proxy}://")
-        ssl_context_poolmanager = adapter.poolmanager.connection_pool_kw.get("ssl_context")
-        ssl_context_proxymanager = proxymanager.connection_pool_kw.get("ssl_context")
-        assert ssl_context_poolmanager is ssl_context_proxymanager
-
-
-class TestHTTPSessionVerifyAndCustomSSLContext:
-    @pytest.fixture()
-    def adapter(self, session: Streamlink):
-        # The http-disable-dh session option mounts the TLSNoDHAdapter with a custom SSLContext
-        session.set_option("http-disable-dh", True)
-
-        adapter = session.http.adapters.get("https://")
-        assert isinstance(adapter, TLSNoDHAdapter)
-
-        return adapter
-
-    @pytest.fixture(autouse=True)
-    def _fake_request(self, monkeypatch: pytest.MonkeyPatch, session: Streamlink, adapter: HTTPAdapter):
-        class FakeHTTPResponse(HTTPResponse):
-            def stream(self, *_, **__):
-                yield b"mocked"
-
-        # Can't use requests_mock here, as it monkeypatches the adapter's send() method, which we want to test
-        req = requests.PreparedRequest()
-        resp = FakeHTTPResponse(status=200)
-        # noinspection PyTypeChecker
-        response = adapter.build_response(req, resp)
-        monkeypatch.setattr("requests.adapters.HTTPAdapter.send", Mock(return_value=response))
-
-        assert session.http.get("https://mocked/").text == "mocked"
-
     @pytest.mark.parametrize(
-        ("session", "check_hostname", "verify_mode"),
+        ("adapter", "expected"),
         [
-            pytest.param({"http-ssl-verify": True}, True, ssl.CERT_REQUIRED, id="verify"),
-            pytest.param({"http-ssl-verify": False}, False, ssl.CERT_NONE, id="no-verify"),
+            pytest.param(HTTPAdapter, {}, id="default"),
+            pytest.param(SSLContextAdapter, {CurlOpt.SSL_CIPHER_LIST: "ALL:!SHA1:!aPSK"}, id="sslcontext"),
+            pytest.param(TLSNoDHAdapter, {CurlOpt.SSL_CIPHER_LIST: "ALL:!SHA1:!aPSK:!DHE"}, id="no-dh"),
+            pytest.param(TLSSecLevel1Adapter, {CurlOpt.SSL_CIPHER_LIST: "ALL:!aPSK"}, id="seclevel1"),
         ],
-        indirect=["session"],
     )
-    def test_ssl_context_attributes(
-        self,
-        session: Streamlink,
-        adapter: HTTPAdapter,
-        check_hostname: bool,
-        verify_mode: ssl.VerifyMode,
-    ):
-        assert session.http.verify is session.get_option("http-ssl-verify")
-
-        ssl_context = adapter.poolmanager.connection_pool_kw.get("ssl_context")
-        assert isinstance(ssl_context, SSLContext)
-        assert ssl_context.check_hostname is check_hostname
-        assert ssl_context.verify_mode is verify_mode
+    def test_curl_options(self, adapter: type[HTTPAdapter], expected: dict):
+        assert adapter().get_curl_options() == expected

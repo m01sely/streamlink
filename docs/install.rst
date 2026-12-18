@@ -437,6 +437,13 @@ Streamlink defines a `build system <pyproject.toml_>`__ according to `PEP-517`_ 
       - | Only required on ``python_version<"3.11"``
         | Used for ``ExceptionGroup`` handling on older Python versions
     * - runtime
+      - `charset-normalizer`_
+      - Used for detecting the encoding of text data
+    * - runtime
+      - `curl_cffi`_
+      - Used for making any kind of HTTP/HTTPS request, including SOCKS proxy support
+        and decompression of ``brotli`` and ``zstd`` responses
+    * - runtime
       - `isodate`_
       - Used for parsing ISO8601 strings
     * - runtime
@@ -449,12 +456,6 @@ Streamlink defines a `build system <pyproject.toml_>`__ according to `PEP-517`_ 
       - `pycryptodome`_
       - Used for decrypting encrypted streams
     * - runtime
-      - `PySocks`_
-      - Used for SOCKS Proxies
-    * - runtime
-      - `requests`_
-      - Used for making any kind of HTTP/HTTPS request
-    * - runtime
       - `trio`_
       - Used for async concurrency and I/O in some parts of Streamlink
     * - runtime
@@ -465,9 +466,6 @@ Streamlink defines a `build system <pyproject.toml_>`__ according to `PEP-517`_ 
       - | Only required on ``python_version<"3.11"``
         | Used for :pep:`681` on older Python versions
     * - runtime
-      - `urllib3`_
-      - Used internally by `requests`_, defined as direct dependency
-    * - runtime
       - `websocket-client`_
       - Used for making websocket connections
     * - optional
@@ -476,17 +474,6 @@ Streamlink defines a `build system <pyproject.toml_>`__ according to `PEP-517`_ 
 
         - DASH streams with video and audio content always have to get remuxed.
         - HLS streams optionally need to get remuxed depending on the stream selection.
-    * - optional
-      - | `brotli`_
-        | ``streamlink[decompress]``
-        | via ``urllib3[brotli]``
-      - Used for decompressing HTTP responses
-    * - optional
-      - | `backports.zstd`_
-        | ``streamlink[decompress]``
-        | via ``urllib3[zstd]``
-      - | Only required on ``python_version<"3.14"``
-        | Used for decompressing HTTP responses
 
 .. _pyproject.toml: https://github.com/streamlink/streamlink/blob/master/pyproject.toml
 .. _PEP-517: https://peps.python.org/pep-0517/
@@ -497,21 +484,17 @@ Streamlink defines a `build system <pyproject.toml_>`__ according to `PEP-517`_ 
 .. _versioningit: https://versioningit.readthedocs.io/en/stable/
 
 .. _certifi: https://certifiio.readthedocs.io/en/latest/
+.. _charset-normalizer: https://pypi.org/project/charset-normalizer/
+.. _curl_cffi: https://curl-cffi.readthedocs.io/en/latest/
 .. _exceptiongroup: https://github.com/agronholm/exceptiongroup
 .. _isodate: https://pypi.org/project/isodate/
 .. _lxml: https://lxml.de/
 .. _pycountry: https://pypi.org/project/pycountry/
 .. _pycryptodome: https://pycryptodome.readthedocs.io/en/latest/
-.. _PySocks: https://github.com/Anorov/PySocks
-.. _requests: https://requests.readthedocs.io/en/latest/
 .. _trio: https://trio.readthedocs.io/en/stable/
 .. _trio-websocket: https://trio-websocket.readthedocs.io/en/stable/
 .. _typing-extensions: https://typing-extensions.readthedocs.io/
-.. _urllib3: https://urllib3.readthedocs.io/en/stable/
 .. _websocket-client: https://pypi.org/project/websocket-client/
-
-.. _brotli: https://pypi.org/project/Brotli/
-.. _backports.zstd: https://pypi.org/project/backports.zstd/
 
 .. _FFmpeg: https://www.ffmpeg.org/
 .. _muxing: https://en.wikipedia.org/wiki/Multiplexing#Video_processing

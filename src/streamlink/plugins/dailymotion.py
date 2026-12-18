@@ -9,7 +9,8 @@ $metadata title
 """
 
 import re
-from ssl import OP_NO_TICKET
+
+from curl_cffi import CurlOpt
 
 from streamlink.logger import getLogger
 from streamlink.plugin import Plugin, pluginmatcher
@@ -23,11 +24,11 @@ log = getLogger(__name__)
 
 
 class DailymotionAdapter(SSLContextAdapter):
-    def get_ssl_context(self):
-        ctx = super().get_ssl_context()
-        ctx.options &= ~OP_NO_TICKET
+    def get_curl_options(self, verify=True):
+        options = super().get_curl_options(verify)
+        options[CurlOpt.SSL_ENABLE_TICKET] = 1
 
-        return ctx
+        return options
 
 
 @pluginmatcher(

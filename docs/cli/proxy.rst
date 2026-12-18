@@ -6,7 +6,7 @@ that Streamlink will use for HTTP and HTTPS requests. :option:`--http-proxy` set
 the proxy for all HTTP and HTTPS requests, including WebSocket connections.
 
 If separate proxies for each protocol are required, they can be set using
-environment variables - see the `Requests Proxies Documentation`_.
+environment variables - see the `libcurl environment variables documentation`_.
 
 Both HTTP and SOCKS proxies are supported, as well as authentication in each of them.
 
@@ -22,4 +22,4 @@ Both HTTP and SOCKS proxies are supported, as well as authentication in each of 
     $ streamlink --http-proxy "socks4a://address:port"
     $ streamlink --http-proxy "socks5h://address:port"
 
-.. _Requests Proxies Documentation: https://requests.readthedocs.io/en/latest/user/advanced/#proxies
+.. _libcurl environment variables documentation: https://curl.se/libcurl/c/libcurl-env.html

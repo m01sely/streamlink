@@ -1,17 +1,45 @@
 import socket
-import ssl
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any, TypedDict, overload
 
-# noinspection PyProtectedMember
-import requests._types as _requeststypes  # ruff: ignore[import-private-name]
-from requests import PreparedRequest, Response, Session
-from requests.adapters import HTTPAdapter
-from requests.cookies import CookieJar, RequestsCookieJar
+from curl_cffi.requests import Session
 from typing_extensions import Unpack
 
 from streamlink.plugin.api.validate import Schema
+from streamlink.session.http_models import (
+    BaseAdapter,
+    Cookies,
+    Headers,
+    PreparedRequest,
+    Request,
+    Response,
+    SSLContextAdapter as SSLContextAdapter,
+    TLSNoDHAdapter as TLSNoDHAdapter,
+    TLSSecLevel1Adapter as TLSSecLevel1Adapter,
+)
+
+class _CommonKwargs(TypedDict, total=False):
+    headers: Mapping[str, str | bytes] | None
+    cookies: Any
+    files: Any
+    auth: tuple[str, str] | None
+    timeout: float | tuple[float, float] | None
+    allow_redirects: bool
+    proxies: dict[str, str] | None
+    hooks: Mapping[str, Any]
+    stream: bool | None
+    verify: bool | str
+    cert: str | tuple[str, str] | None
+
+class _GetOnlyKwargs(_CommonKwargs, total=False):
+    data: Any
+    json: Any
+
+class _BaseKwargs(_CommonKwargs, total=False):
+    params: Any
+    data: Any
+    json: Any
 
 class _StreamlinkKwargs(TypedDict, total=False):
     acceptable_status: Sequence[int] | None
@@ -26,29 +54,41 @@ class _StreamlinkKwargs(TypedDict, total=False):
 class _SchemaKwargs(TypedDict):
     schema: Schema
 
-class _RequestKwargs(_requeststypes.RequestKwargs, _StreamlinkKwargs): ...
-class _RequestKwargsWithSchema(_requeststypes.RequestKwargs, _StreamlinkKwargs, _SchemaKwargs): ...
-class _GetKwargs(_requeststypes.GetKwargs, _StreamlinkKwargs): ...
-class _GetKwargsWithSchema(_requeststypes.GetKwargs, _StreamlinkKwargs, _SchemaKwargs): ...
-class _PostKwargs(_requeststypes.PostKwargs, _StreamlinkKwargs): ...
-class _PostKwargsWithSchema(_requeststypes.PostKwargs, _StreamlinkKwargs, _SchemaKwargs): ...
-class _DataKwargs(_requeststypes.DataKwargs, _StreamlinkKwargs): ...
-class _DataKwargsWithSchema(_requeststypes.DataKwargs, _StreamlinkKwargs, _SchemaKwargs): ...
+class _RequestKwargs(_BaseKwargs, _StreamlinkKwargs): ...
+class _RequestKwargsWithSchema(_BaseKwargs, _StreamlinkKwargs, _SchemaKwargs): ...
+class _GetKwargs(_GetOnlyKwargs, _StreamlinkKwargs): ...
+class _GetKwargsWithSchema(_GetOnlyKwargs, _StreamlinkKwargs, _SchemaKwargs): ...
+
+class _PostKwargs(_CommonKwargs, _StreamlinkKwargs, total=False):
+    params: Any
+
+class _PostKwargsWithSchema(_CommonKwargs, _StreamlinkKwargs, _SchemaKwargs): ...
+
+class _DataKwargs(_CommonKwargs, _StreamlinkKwargs, total=False):
+    json: Any
+    params: Any
+
+class _DataKwargsWithSchema(_DataKwargs, _SchemaKwargs): ...
 
 # ----
 
-def urllib3_set_socket_options(sock: socket.socket, options: list[tuple[int, int, int | bytes]] | None) -> None: ...
-
-class SSLContextAdapter(HTTPAdapter):
-    def get_ssl_context(self) -> ssl.SSLContext: ...
-
-class TLSNoDHAdapter(SSLContextAdapter): ...
-class TLSSecLevel1Adapter(SSLContextAdapter): ...
+def is_supported_impersonate_target(target: str) -> bool: ...
 
 class HTTPSession(Session):
+    headers: Headers  # type: ignore[assignment]
     params: dict
     timeout: float
-
+    adapters: dict[str, BaseAdapter]
+    hooks: dict[str, list]
+    @property
+    def cookies(self) -> Cookies: ...
+    @cookies.setter
+    def cookies(self, cookies: Any) -> None: ...
+    def mount(self, prefix: str, adapter: BaseAdapter) -> None: ...
+    def get_adapter(self, url: str) -> BaseAdapter: ...
+    def get_redirect_target(self, resp: Response) -> str | None: ...
+    def prepare_request(self, request: Request) -> PreparedRequest: ...
+    def send(self, request: PreparedRequest, *, cookies: Any = None, hooks: Any = None, **kwargs: Any) -> Response: ...
     @classmethod
     def determine_json_encoding(cls, sample: bytes) -> str: ...
     @classmethod
@@ -73,6 +113,7 @@ class HTTPSession(Session):
         *args,
         **kwargs,
     ) -> Any: ...
+    def set_impersonate(self, target: str | None) -> None: ...
     def set_interface(self, interface: str | None) -> None: ...
     def set_address_family(self, family: socket.AddressFamily | None = None) -> None: ...
     def disable_dh(self, disable: bool = True) -> None: ...
@@ -81,25 +122,25 @@ class HTTPSession(Session):
     @staticmethod
     def valid_request_args(**req_keywords) -> dict[str, Any]: ...
     def prepare_new_request(self, **req_keywords) -> PreparedRequest: ...
-    @overload
+    @overload  # type: ignore[override]
     def request(
         self,
         method: str,
-        url: _requeststypes.UriType,
-        params: _requeststypes.ParamsType = None,
-        data: _requeststypes.DataType = None,
+        url: str | bytes,
+        params: Any = None,
+        data: Any = None,
         headers: Mapping[str, str | bytes] | None = None,
-        cookies: RequestsCookieJar | CookieJar | dict[str, str] | None = None,
-        files: _requeststypes.FilesType = None,
-        auth: _requeststypes.AuthType = None,
-        timeout: _requeststypes.TimeoutType = None,
+        cookies: Any | None = None,
+        files: Any = None,
+        auth: tuple[str, str] | None = None,
+        timeout: float | tuple[float, float] | None = None,
         allow_redirects: bool = True,
         proxies: dict[str, str] | None = None,
-        hooks: _requeststypes.HooksInputType | None = None,
+        hooks: Mapping[str, Any] | None = None,
         stream: bool | None = None,
-        verify: _requeststypes.VerifyType | None = None,
-        cert: _requeststypes.CertType = None,
-        json: _requeststypes.JsonType = None,
+        verify: bool | str | None = None,
+        cert: str | tuple[str, str] | None = None,
+        json: Any = None,
         # streamlink options
         acceptable_status: Sequence[int] | None = None,
         encoding: str | None = None,
@@ -112,23 +153,23 @@ class HTTPSession(Session):
         session: HTTPSession | None = None,
     ) -> Any: ...
     @overload
-    def request(
+    def request(  # type: ignore[ty:incompatible-method-override]
         self,
-        url: _requeststypes.UriType,
-        params: _requeststypes.ParamsType = None,
-        data: _requeststypes.DataType = None,
+        url: str | bytes,
+        params: Any = None,
+        data: Any = None,
         headers: Mapping[str, str | bytes] | None = None,
-        cookies: RequestsCookieJar | CookieJar | dict[str, str] | None = None,
-        files: _requeststypes.FilesType = None,
-        auth: _requeststypes.AuthType = None,
-        timeout: _requeststypes.TimeoutType = None,
+        cookies: Any | None = None,
+        files: Any = None,
+        auth: tuple[str, str] | None = None,
+        timeout: float | tuple[float, float] | None = None,
         allow_redirects: bool = True,
         proxies: dict[str, str] | None = None,
-        hooks: _requeststypes.HooksInputType | None = None,
+        hooks: Mapping[str, Any] | None = None,
         stream: bool | None = None,
-        verify: _requeststypes.VerifyType | None = None,
-        cert: _requeststypes.CertType = None,
-        json: _requeststypes.JsonType = None,
+        verify: bool | str | None = None,
+        cert: str | tuple[str, str] | None = None,
+        json: Any = None,
         # streamlink options
         acceptable_status: Sequence[int] | None = None,
         encoding: str | None = None,
@@ -139,144 +180,97 @@ class HTTPSession(Session):
         retry_max_backoff: float = 10.0,
         session: HTTPSession | None = None,
     ) -> Response: ...
-    @overload
+    @overload  # type: ignore[override]
     def get(
         self,
-        url: _requeststypes.UriType,
-        params: _requeststypes.ParamsType | None = None,
+        url: str | bytes,
+        params: Any = None,
         **kwargs: Unpack[_GetKwargsWithSchema],
     ) -> Any: ...
     @overload
-    def get(
+    def get(  # type: ignore[ty:incompatible-method-override]
         self,
-        url: _requeststypes.UriType,
-        params: _requeststypes.ParamsType | None = None,
-        **kwargs: Unpack[_requeststypes.GetKwargs],
-    ) -> Response: ...
-    @overload
-    def get(
-        self,
-        url: _requeststypes.UriType,
-        params: _requeststypes.ParamsType | None = None,
+        url: str | bytes,
+        params: Any = None,
         **kwargs: Unpack[_GetKwargs],
     ) -> Response: ...
-    @overload
+    @overload  # type: ignore[override]
     def options(
         self,
-        url: _requeststypes.UriType,
+        url: str | bytes,
         **kwargs: Unpack[_RequestKwargsWithSchema],
     ) -> Any: ...
     @overload
-    def options(
+    def options(  # type: ignore[ty:incompatible-method-override]
         self,
-        url: _requeststypes.UriType,
-        **kwargs: Unpack[_requeststypes.RequestKwargs],
-    ) -> Response: ...
-    @overload
-    def options(
-        self,
-        url: _requeststypes.UriType,
+        url: str | bytes,
         **kwargs: Unpack[_RequestKwargs],
     ) -> Response: ...
-    @overload
+    @overload  # type: ignore[override]
     def head(
         self,
-        url: _requeststypes.UriType,
+        url: str | bytes,
         **kwargs: Unpack[_RequestKwargsWithSchema],
     ) -> Any: ...
     @overload
-    def head(
+    def head(  # type: ignore[ty:incompatible-method-override]
         self,
-        url: _requeststypes.UriType,
-        **kwargs: Unpack[_requeststypes.RequestKwargs],
-    ) -> Response: ...
-    @overload
-    def head(
-        self,
-        url: _requeststypes.UriType,
+        url: str | bytes,
         **kwargs: Unpack[_RequestKwargs],
     ) -> Response: ...
-    @overload
+    @overload  # type: ignore[override]
     def post(
         self,
-        url: _requeststypes.UriType,
-        data: _requeststypes.DataType = None,
-        json: _requeststypes.JsonType = None,
+        url: str | bytes,
+        data: Any = None,
+        json: Any = None,
         **kwargs: Unpack[_PostKwargsWithSchema],
     ) -> Any: ...
     @overload
-    def post(
+    def post(  # type: ignore[ty:incompatible-method-override]
         self,
-        url: _requeststypes.UriType,
-        data: _requeststypes.DataType = None,
-        json: _requeststypes.JsonType = None,
-        **kwargs: Unpack[_requeststypes.PostKwargs],
-    ) -> Response: ...
-    @overload
-    def post(
-        self,
-        url: _requeststypes.UriType,
-        data: _requeststypes.DataType = None,
-        json: _requeststypes.JsonType = None,
+        url: str | bytes,
+        data: Any = None,
+        json: Any = None,
         **kwargs: Unpack[_PostKwargs],
     ) -> Response: ...
-    @overload
+    @overload  # type: ignore[override]
     def put(
         self,
-        url: _requeststypes.UriType,
-        data: _requeststypes.DataType = None,
+        url: str | bytes,
+        data: Any = None,
         **kwargs: Unpack[_DataKwargsWithSchema],
     ) -> Any: ...
     @overload
-    def put(
+    def put(  # type: ignore[ty:incompatible-method-override]
         self,
-        url: _requeststypes.UriType,
-        data: _requeststypes.DataType = None,
-        **kwargs: Unpack[_requeststypes.DataKwargs],
-    ) -> Response: ...
-    @overload
-    def put(
-        self,
-        url: _requeststypes.UriType,
-        data: _requeststypes.DataType = None,
+        url: str | bytes,
+        data: Any = None,
         **kwargs: Unpack[_DataKwargs],
     ) -> Response: ...
-    @overload
+    @overload  # type: ignore[override]
     def patch(
         self,
-        url: _requeststypes.UriType,
-        data: _requeststypes.DataType = None,
+        url: str | bytes,
+        data: Any = None,
         **kwargs: Unpack[_DataKwargsWithSchema],
     ) -> Any: ...
     @overload
-    def patch(
+    def patch(  # type: ignore[ty:incompatible-method-override]
         self,
-        url: _requeststypes.UriType,
-        data: _requeststypes.DataType = None,
-        **kwargs: Unpack[_requeststypes.DataKwargs],
-    ) -> Response: ...
-    @overload
-    def patch(
-        self,
-        url: _requeststypes.UriType,
-        data: _requeststypes.DataType = None,
+        url: str | bytes,
+        data: Any = None,
         **kwargs: Unpack[_DataKwargs],
     ) -> Response: ...
-    @overload
-    def delete(
+    @overload  # type: ignore[override]
+    def delete(  # type: ignore[override]
         self,
-        url: _requeststypes.UriType,
+        url: str | bytes,
         **kwargs: Unpack[_RequestKwargsWithSchema],
     ) -> Any: ...
     @overload
-    def delete(
+    def delete(  # type: ignore[ty:incompatible-method-override]
         self,
-        url: _requeststypes.UriType,
-        **kwargs: Unpack[_requeststypes.RequestKwargs],
-    ) -> Response: ...
-    @overload
-    def delete(
-        self,
-        url: _requeststypes.UriType,
+        url: str | bytes,
         **kwargs: Unpack[_RequestKwargs],
     ) -> Response: ...

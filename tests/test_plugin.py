@@ -10,7 +10,6 @@ from unittest.mock import Mock, call, patch
 
 import freezegun
 import pytest
-import requests.cookies
 
 from streamlink.logger import StreamlinkLogger
 from streamlink.options import Argument, Options
@@ -33,6 +32,7 @@ from streamlink.plugin.plugin import (
     parse_params,
     stream_weight,
 )
+from streamlink.session.http_models import create_cookie
 
 
 if TYPE_CHECKING:
@@ -515,15 +515,15 @@ class TestCookies:
     )
     def test_load(self, session: Streamlink, plugin: Plugin, plugincache: Mock, logger: Mock):
         assert self._cookies_to_list(session.http.cookies) == self._cookies_to_list([
-            requests.cookies.create_cookie("test-name1", "test-value1", domain="test.se"),
-            requests.cookies.create_cookie("test-name2", "test-value2", domain="test.se"),
+            create_cookie("test-name1", "test-value1", domain="test.se"),
+            create_cookie("test-name2", "test-value2", domain="test.se"),
         ])
         assert logger.debug.call_args_list == [call("Restored cookies: test-name1, test-name2")]
 
     @pytest.mark.parametrize("plugincache", [{}], indirect=True)
     def test_save(self, session: Streamlink, plugin: Plugin, plugincache: Mock, logger: Mock):
-        cookie1 = requests.cookies.create_cookie("test-name1", "test-value1", domain="test.se")
-        cookie2 = requests.cookies.create_cookie("test-name2", "test-value2", domain="test.se")
+        cookie1 = create_cookie("test-name1", "test-value1", domain="test.se")
+        cookie2 = create_cookie("test-name2", "test-value2", domain="test.se")
         session.http.cookies.set_cookie(cookie1)
         session.http.cookies.set_cookie(cookie2)
 
@@ -540,7 +540,7 @@ class TestCookies:
     @freezegun.freeze_time("1970-01-01T00:00:00Z")
     @pytest.mark.parametrize("plugincache", [{}], indirect=True)
     def test_save_expires(self, session: Streamlink, plugin: Plugin, plugincache: Mock):
-        cookie = requests.cookies.create_cookie(
+        cookie = create_cookie(
             "test-name",
             "test-value",
             domain="test.se",

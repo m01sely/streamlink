@@ -8,9 +8,9 @@ from typing import TYPE_CHECKING, ClassVar, Generic, TypeVar, cast
 from urllib.parse import urljoin, urlparse
 
 from isodate import ISO8601Error, parse_datetime  # type: ignore[import]
-from requests import Response
 
 from streamlink.logger import ALL, getLogger
+from streamlink.session.http_models import Response
 from streamlink.stream.hls.segment import (
     ByteRange,
     DateRange,

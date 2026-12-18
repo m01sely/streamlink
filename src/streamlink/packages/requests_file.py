@@ -24,10 +24,8 @@ import sys
 from io import BytesIO
 from urllib.parse import unquote, urljoin, urlparse
 
-from requests import Response, codes
-from requests.adapters import BaseAdapter
-
 from streamlink.compat import is_win32
+from streamlink.session.http_models import BaseAdapter, Response
 
 
 class FileAdapter(BaseAdapter):
@@ -113,34 +111,29 @@ class FileAdapter(BaseAdapter):
                 if path_drive and not os.path.splitdrive(path):
                     path = os.sep + os.path.join(path_drive, *path_parts)
 
-                # Use io.open since we need to add a release_conn method, and
-                # methods can't be added to file objects in python 2.
                 resp.raw = io.open(path, "rb")
-                resp.raw.release_conn = resp.raw.close
         except IOError as e:
             if e.errno == errno.EACCES:
-                resp.status_code = codes.forbidden
+                resp.status_code = 403
             elif e.errno == errno.ENOENT:
-                resp.status_code = codes.not_found
+                resp.status_code = 404
             else:
-                resp.status_code = codes.bad_request
+                resp.status_code = 400
 
             # Wrap the error message in a file-like object
             # The error message will be localized, try to convert the string
             # representation of the exception into a byte stream
             resp_str = str(e).encode(locale.getpreferredencoding(False))
             resp.raw = BytesIO(resp_str)
-            resp.headers['Content-Length'] = len(resp_str)
+            resp.headers['Content-Length'] = str(len(resp_str))
 
-            # Add release_conn to the BytesIO object
-            resp.raw.release_conn = resp.raw.close
         else:
-            resp.status_code = codes.ok
+            resp.status_code = 200
 
             # If it's a regular file, set the Content-Length
             resp_stat = os.fstat(resp.raw.fileno())
             if stat.S_ISREG(resp_stat.st_mode):
-                resp.headers['Content-Length'] = resp_stat.st_size
+                resp.headers['Content-Length'] = str(resp_stat.st_size)
 
         return resp
 

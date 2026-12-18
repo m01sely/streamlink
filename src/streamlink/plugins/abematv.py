@@ -14,13 +14,11 @@ import uuid
 from base64 import urlsafe_b64encode
 from binascii import unhexlify
 
-from requests import Response
-from requests.adapters import BaseAdapter
-
 from streamlink.exceptions import NoStreamsError
 from streamlink.logger import getLogger
 from streamlink.plugin import Plugin, pluginmatcher
 from streamlink.plugin.api import useragents, validate
+from streamlink.session.http_models import BaseAdapter, Response
 from streamlink.stream.hls import HLSStream, HLSStreamReader, HLSStreamWriter
 from streamlink.utils.crypto import AES
 from streamlink.utils.url import update_qsd
@@ -104,7 +102,7 @@ class AbemaTVLicenseAdapter(BaseAdapter):
         resp = Response()
         resp.status_code = 200
         ticket = re.findall(r"abematv-license://(.*)", request.url)[0]
-        resp._content = self._get_videokey_from_ticket(ticket)
+        resp.content = self._get_videokey_from_ticket(ticket)
         return resp
 
     def close(self):

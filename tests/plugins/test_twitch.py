@@ -20,9 +20,8 @@ from tests.resources import text
 
 
 if TYPE_CHECKING:
-    import requests_mock as rm
-
     from streamlink import Streamlink
+    from tests import http_mock as rm
 
 
 class TestPluginCanHandleUrlTwitch(PluginCanHandleUrl):
@@ -945,7 +944,7 @@ class TestTwitchAPIAccessToken:
             plugin._access_token(True, "channelname")
         assert len(mock.request_history) == 2, "Always tries again on error, with integrity-token on second attempt"
 
-        headers: dict = mock.request_history[0]._request.headers
+        headers = mock.request_history[0]._request.headers
         assert headers["Authorization"] == "OAuth invalid-token"
         assert "Device-Id" not in headers
         assert "Client-Integrity" not in headers
@@ -984,7 +983,7 @@ class TestTwitchAPIAccessToken:
         assert data == ("sig", '{"channel":"foo"}', [])
         assert len(mock.request_history) == 2, "Always tries again on error, with integrity-token on second attempt"
 
-        headers: dict = mock.request_history[0]._request.headers
+        headers = mock.request_history[0]._request.headers
         assert headers["Authorization"] == "OAuth invalid-token"
         assert "Device-Id" not in headers
         assert "Client-Integrity" not in headers
@@ -1019,7 +1018,7 @@ class TestTwitchAPIAccessToken:
         assert data == ("sig", '{"channel":"foo"}', [])
         assert len(mock.request_history) == 1
 
-        headers: dict = mock.request_history[0]._request.headers
+        headers = mock.request_history[0]._request.headers
         assert headers["Authorization"] == "OAuth invalid-token"
         assert headers["Device-Id"] == "device-id"
         assert headers["Client-Integrity"] == "client-integrity-token"
@@ -1049,7 +1048,7 @@ class TestTwitchAPIAccessToken:
         assert data == ("sig", '{"channel":"foo"}', [])
         assert len(mock.request_history) == 1
 
-        headers: dict = mock.request_history[0]._request.headers
+        headers = mock.request_history[0]._request.headers
         assert headers["Authorization"] == "OAuth invalid-token"
         assert "Device-Id" not in headers
         assert "Client-Integrity" not in headers

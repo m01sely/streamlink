@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING, Any
 
 import pytest
 import trio
-from requests import Timeout
+from curl_cffi.requests.exceptions import Timeout
 
 from streamlink.compat import is_win32
 from streamlink.exceptions import PluginError
@@ -20,9 +20,8 @@ if TYPE_CHECKING:
     from collections.abc import Callable
     from contextlib import AbstractAsyncContextManager
 
-    import requests_mock as rm
-
     from streamlink.session import Streamlink
+    from tests import http_mock as rm
 
 
 class TestInit:
@@ -214,7 +213,7 @@ def test_get_websocket_address(
         "webSocketDebuggerUrl": f"ws://{hostaddr}:{port}/devtools/browser/some-uuid4",
     }
 
-    responses: list[dict[str, Any]] = [{"exc": Timeout()} for _ in range(num)]
+    responses: list[dict[str, Any]] = [{"exc": Timeout("timeout", 0)} for _ in range(num)]
     responses.append({"json": payload})
     mock = requests_mock.register_uri("GET", address, responses)
 

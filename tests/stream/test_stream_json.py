@@ -4,8 +4,8 @@ from typing import TYPE_CHECKING
 from unittest.mock import Mock
 
 import pytest
-from requests.utils import DEFAULT_ACCEPT_ENCODING
 
+from streamlink.session.http_models import DEFAULT_ACCEPT_ENCODING
 from streamlink.stream.dash import DASHStream
 from streamlink.stream.file import FileStream
 from streamlink.stream.hls import M3U8, HLSStream

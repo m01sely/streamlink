@@ -15,8 +15,7 @@ if TYPE_CHECKING:
     from collections.abc import Iterator
     from datetime import datetime, timedelta
 
-    from requests import Response
-
+    from streamlink.session.http_models import Response
     from streamlink.utils.l10n import Localization
 
 

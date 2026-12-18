@@ -16,13 +16,12 @@ from threading import Event, RLock
 from typing import TYPE_CHECKING, Any
 from urllib.parse import urljoin, urlunparse
 
-from requests import Response
-
 from streamlink.exceptions import PluginError, StreamError
 from streamlink.logger import getLogger
 from streamlink.plugin import Plugin, pluginargument, pluginmatcher
 from streamlink.plugin.api import useragents, validate
 from streamlink.plugin.api.websocket import WebsocketClient
+from streamlink.session.http_models import Response
 from streamlink.stream.ffmpegmux import MuxedStream
 from streamlink.stream.segmented import Segment, SegmentedStreamReader, SegmentedStreamWorker, SegmentedStreamWriter
 from streamlink.stream.stream import Stream

@@ -15,6 +15,7 @@ from streamlink import __version__ as streamlink_version, logger
 from streamlink.exceptions import StreamlinkDeprecationWarning
 from streamlink.logger import getLogger
 from streamlink.options import Options
+from streamlink.session.http import is_supported_impersonate_target
 from streamlink.utils.args import boolean, comma_list, comma_list_filter, filesize, keyvalue, num
 from streamlink.utils.times import hours_minutes_seconds_float
 from streamlink_cli.constants import STREAM_PASSTHROUGH
@@ -35,6 +36,14 @@ log = getLogger(__name__)
 
 # TODO: py312 support end: remove this workaround
 deprecated: dict[Any, Any] = dict(deprecated=True) if sys.version_info[:2] >= (3, 13) else {}
+
+
+def impersonate_target(value: str) -> str:
+    value = value.lower()
+    if value != "none" and not is_supported_impersonate_target(value):
+        raise argparse.ArgumentTypeError(f"unsupported impersonation target: {value!r}")
+
+    return value
 
 
 class ArgumentParser(argparse.ArgumentParser):
@@ -1484,6 +1493,24 @@ def build_parser():
         """,
     )
     http.add_argument(
+        "--http-impersonate",
+        metavar="TARGET",
+        type=impersonate_target,
+        help="""
+            Impersonate the TLS and HTTP/2 fingerprints of a web browser in all HTTP requests,
+            including its default request headers.
+
+            Either a browser name for the latest supported version, like "chrome", "firefox", "safari", "edge",
+            "chrome_android" or "safari_ios", or a specific version, like "chrome136" or "firefox147".
+            Use "none" to disable it.
+
+            Headers which are set by plugins or via --http-header override the ones of the browser.
+            WebSocket connections and the web browser API are not affected.
+
+            Default is "none".
+        """,
+    )
+    http.add_argument(
         "--http-timeout",
         metavar="TIMEOUT",
         type=num(float, gt=0),
@@ -1601,6 +1628,7 @@ _ARGUMENT_TO_SESSIONOPTION: list[tuple[str, str, Callable[[Any], Any] | type | N
     ("http_ssl_cert", "http-ssl-cert", None),
     ("http_ssl_cert_crt_key", "http-ssl-cert", tuple),
     ("http_timeout", "http-timeout", None),
+    ("http_impersonate", "http-impersonate", None),
     # stream transport arguments
     ("hls_duration", "hls-duration", None),  # deprecated options must come first
     ("hls_segment_queue_threshold", "hls-segment-queue-threshold", None),  # deprecated options must come first

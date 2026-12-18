@@ -13,7 +13,7 @@ try:
 except ImportError:  # pragma: no cover
     from exceptiongroup import BaseExceptionGroup, ExceptionGroup  # type: ignore[import, ty:import-not-found]
 
-from requests.compat import chardet as charset_normalizer
+import charset_normalizer
 
 from streamlink.exceptions import StreamlinkDeprecationWarning
 
@@ -21,13 +21,6 @@ from streamlink.exceptions import StreamlinkDeprecationWarning
 if TYPE_CHECKING:
     from collections.abc import Callable, Mapping
     from typing import Protocol, TypedDict
-
-    # The return value of requests' compatibility import function for charset_normalizer/chardet can be None,
-    # even though it's not possible due to charset_normalizer being a dependency since requests 2.26.0,
-    # with chardet being an optional dependency (that is still prioritized over charset_normalizer though).
-    # Make type checkers happy with this assertion once requests switches to inline typing annotations.
-    # With the requests type stubs provided by typeshed, we suppress the import type error.
-    assert charset_normalizer is not None
 
     class _DetectEncodingResult(TypedDict):
         encoding: str | None

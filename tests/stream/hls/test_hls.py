@@ -12,12 +12,10 @@ from unittest.mock import Mock, patch
 
 import freezegun
 import pytest
-import requests.adapters
-import requests_mock as rm
-from requests import Response
-from requests.exceptions import InvalidSchema
+from curl_cffi.requests.exceptions import InvalidSchema
 
 from streamlink.exceptions import StreamlinkDeprecationWarning
+from streamlink.session.http_models import BaseAdapter, Response
 from streamlink.stream.hls import (
     M3U8,
     HLSPlaylist,
@@ -36,6 +34,7 @@ from streamlink.stream.hls.hls import (
 )
 from streamlink.utils.crypto import AES, pad
 from streamlink.utils.id3v2 import ID3v2FrameError
+from tests import http_mock as rm
 from tests.mixins.stream_hls import EventedHLSStreamWorker, EventedHLSStreamWriter, Playlist, Segment, Tag, TestMixinStreamHLS
 from tests.resources import text
 
@@ -1073,7 +1072,7 @@ class TestHLSStreamEncrypted(TestMixinStreamHLS, unittest.TestCase):
         ]
 
     def test_hls_encrypted_missing_adapter(self):
-        aesKey, aesIv, key = self.gen_key(uri="foo://bar/baz", mock={"exc": InvalidSchema})
+        aesKey, aesIv, key = self.gen_key(uri="foo://bar/baz", mock={"exc": InvalidSchema("invalid schema", 0)})
 
         self.subject([
             Playlist(0, [key, SegmentEnc(1, aesKey, aesIv)], end=True),
@@ -1115,7 +1114,7 @@ class TestHLSStreamEncrypted(TestMixinStreamHLS, unittest.TestCase):
         assert self.get_mock(segments[1]).last_request._request.headers.get("X-FOO") == "BAR"
 
     def test_hls_encrypted_aes128_custom_adapter(self):
-        class FooAdapter(requests.adapters.BaseAdapter):
+        class FooAdapter(BaseAdapter):
             def close(self):  # pragma: no cover
                 return
 
@@ -1123,7 +1122,7 @@ class TestHLSStreamEncrypted(TestMixinStreamHLS, unittest.TestCase):
                 res = Response()
                 res.request = request
                 res.status_code = 200
-                res._content = aes_key
+                res.content = aes_key
                 return res
 
         aes_key, aes_iv, key = self.gen_key(uri="foo://bar/baz", mock={"real_http": True})

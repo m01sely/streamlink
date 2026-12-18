@@ -6,16 +6,16 @@ from functools import partial
 from typing import TYPE_CHECKING, Any
 
 import pytest
-import requests_mock as rm
 
 from streamlink.session import Streamlink
 
 # noinspection PyProtectedMember
 from streamlink.utils.thread import _threadname_counters  # ruff: ignore[import-private-name]
+from tests import http_mock as rm
 
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Mapping
+    from collections.abc import Callable, Iterator, Mapping
 
 
 _TEST_CONDITION_MARKERS: Mapping[str, tuple[bool, str] | Callable[[Any], tuple[bool, str]]] = {
@@ -111,12 +111,15 @@ def session(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch):
 
 
 @pytest.fixture()
-def requests_mock(requests_mock: rm.Mocker) -> rm.Mocker:
+def requests_mock() -> Iterator[rm.Mocker]:
     """
-    Override of the default `requests_mock` fixture, with `InvalidRequest` raised on unknown requests
+    Mock all HTTP requests, with `InvalidRequest` raised on unknown requests
     """
-    requests_mock.register_uri(rm.ANY, rm.ANY, exc=rm.exceptions.InvalidRequest)
-    return requests_mock
+    mocker = rm.Mocker()
+    mocker.register_uri(rm.ANY, rm.ANY, exc=rm.exceptions.InvalidRequest)
+    mocker.start()
+    yield mocker
+    mocker.stop()
 
 
 @pytest.fixture()

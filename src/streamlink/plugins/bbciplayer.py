@@ -111,7 +111,7 @@ class BBCiPlayer(Plugin):
         :param url: URL to download, if res is not provided.
         :param res: Provide a cached version of the HTTP response to search
         :type url: string
-        :type res: requests.Response
+        :type res: streamlink.session.http_models.Response
         :return: Video Packet ID for a Programme in iPlayer
         :rtype: string
         """

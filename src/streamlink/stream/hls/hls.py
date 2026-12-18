@@ -9,16 +9,11 @@ from struct import unpack
 from typing import TYPE_CHECKING, Any, ClassVar, Literal, TypeVar
 from urllib.parse import urlparse
 
-from requests import Response
-from requests.exceptions import (
-    ChunkedEncodingError,
-    ConnectionError,  # ruff: ignore[builtin-import-shadowing]
-    ContentDecodingError,
-    InvalidSchema,
-)
+from curl_cffi.requests.exceptions import InvalidSchema, RequestException
 
 from streamlink.exceptions import StreamError, StreamlinkDeprecationWarning
 from streamlink.logger import getLogger
+from streamlink.session.http_models import Response
 from streamlink.stream.ffmpegmux import FFMPEGMuxer, MuxedStream
 from streamlink.stream.filtered import FilteredStream
 from streamlink.stream.hls.m3u8 import M3U8Parser, parse_m3u8
@@ -285,7 +280,7 @@ class HLSStreamWriter(SegmentedStreamWriter[HLSSegment, Response]):
 
             # Read and discard any remaining HTTP response data in the response connection.
             # Unread data in the HTTPResponse connection blocks the connection from being released back to the pool.
-            result.raw.drain_conn()
+            result.drain()
 
             # block reader thread if filtering out segments
             if not self.reader.is_paused():
@@ -318,7 +313,7 @@ class HLSStreamWriter(SegmentedStreamWriter[HLSSegment, Response]):
 
         try:
             encrypted_chunk = self.get_segment_content(segment, response)
-        except (ChunkedEncodingError, ContentDecodingError, ConnectionError) as err:
+        except RequestException as err:
             log.error(f"Download of segment {segment.num} failed: {err}")
             return False
 
@@ -339,7 +334,7 @@ class HLSStreamWriter(SegmentedStreamWriter[HLSSegment, Response]):
     def _write_plain(self, segment: HLSSegment, response: Response) -> bool:
         try:
             self._write_into_buffer(self.iter_segment_content(segment, response))
-        except (ChunkedEncodingError, ContentDecodingError, ConnectionError) as err:
+        except RequestException as err:
             log.error(f"Download of segment {segment.num} failed: {err}")
             return False
 
@@ -738,7 +733,7 @@ class HLSStream(HTTPStream):
         :param force_restart: Start from the beginning after reaching the playlist's end
         :param start_offset: Number of seconds to be skipped from the beginning
         :param duration: Number of seconds until ending the stream
-        :param kwargs: Additional keyword arguments passed to :meth:`requests.Session.request`
+        :param kwargs: Additional keyword arguments passed to :meth:`streamlink.session.http.HTTPSession.request`
         """
 
         super().__init__(session, url, **kwargs)
@@ -855,7 +850,7 @@ class HLSStream(HTTPStream):
         :param start_offset: Number of seconds to be skipped from the beginning
         :param duration: Number of second until ending the stream
         :param kwargs: Additional keyword arguments passed to :class:`HLSStream`, :class:`MuxedHLSStream`,
-                       or :py:meth:`requests.Session.request`
+                       or :py:meth:`streamlink.session.http.HTTPSession.request`
         """
 
         locale = session.localization

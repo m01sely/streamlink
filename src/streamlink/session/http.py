@@ -1,48 +1,58 @@
 from __future__ import annotations
 
+import os
+import re
 import socket
-import ssl
 import time
 import warnings
+from base64 import b64encode
+from datetime import timedelta
 from http.cookiejar import MozillaCookieJar
 from ipaddress import ip_address
+from netrc import NetrcParseError, netrc
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Protocol, TypeVar, cast, runtime_checkable
-from urllib.parse import urlparse
+from time import perf_counter
+from typing import TYPE_CHECKING, Any, Protocol, TypeVar, runtime_checkable
+from urllib.parse import urljoin, urlsplit
+from urllib.request import getproxies
 
-import urllib3
-import urllib3.util.connection as urllib3_util_connection
-from requests import Request, Response, Session
-from requests.adapters import HTTPAdapter
-from requests.exceptions import InvalidURL
-from urllib3.connection import HTTPConnection
-from urllib3.util import create_urllib3_context
+from curl_cffi import CurlHttpVersion, CurlOpt
+from curl_cffi.requests import BrowserType, Session
+from curl_cffi.requests.exceptions import InvalidSchema, InvalidURL, TooManyRedirects
+from curl_cffi.requests.impersonate import resolve_latest_browser_type
 
 import streamlink.session.http_useragents as useragents
-from streamlink.compat import is_darwin, is_linux, is_win32
+from streamlink.compat import is_win32
 from streamlink.exceptions import PluginError, StreamlinkDeprecationWarning
-from streamlink.logger import getLogger
+from streamlink.logger import TRACE, getLogger
 from streamlink.packages.requests_file import FileAdapter
+from streamlink.session import http_transport
+from streamlink.session.http_models import (
+    DEFAULT_ACCEPT_ENCODING,
+    BaseAdapter,
+    Cookies,
+    Headers,
+    HTTPAdapter,
+    PreparedRequest,
+    Request,
+    Response,
+    SSLContextAdapter,
+    TLSNoDHAdapter,
+    TLSSecLevel1Adapter,
+    cookie_header,
+    encode_body,
+    encode_url,
+    merge_headers,
+    requote_uri,
+)
+from streamlink.session.http_transport import ConnectionPool
 from streamlink.utils.parse import parse_json, parse_xml
 
 
 if TYPE_CHECKING:
-    import re
-    from collections.abc import Iterable, Iterator, Mapping, Sequence
-    from typing import TypeAlias
-
-    # noinspection PyProtectedMember
-    import requests._types as _rq_t
-    from requests import PreparedRequest
-    from requests.adapters import BaseAdapter
-    from requests.cookies import CookieJar, RequestsCookieJar
+    from collections.abc import Iterable, Mapping, Sequence
 
     from streamlink.validate import Schema
-
-    _TYPE_SOCKET_OPTION: TypeAlias = tuple[int, int, int | bytes]
-
-
-log = getLogger(__name__)
 
 
 _KT_co = TypeVar("_KT_co", covariant=True)
@@ -54,85 +64,144 @@ class SupportsItems(Protocol[_KT_co, _VT_co]):
     def items(self) -> Iterable[tuple[_KT_co, _VT_co]]: ...  # pragma: no cover
 
 
-_original_allowed_gai_family = urllib3_util_connection.allowed_gai_family
+log = getLogger(".".join(__name__.split(".")[:-1]))
+
+# libcurl debug info types which get logged: informational text, received headers and sent headers, but no body data
+_CURL_DEBUG_PREFIXES = {0: "*", 1: "<", 2: ">"}
 
 
-def allowed_gai_family_inet() -> socket.AddressFamily:
-    return socket.AF_INET
+def _log_curl_debug(kind: int, data: bytes) -> None:
+    if prefix := _CURL_DEBUG_PREFIXES.get(kind):
+        for line in data.decode("utf-8", errors="backslashreplace").splitlines():
+            if line:
+                log.trace(f"{prefix} {line}")
 
 
-def allowed_gai_family_inet6() -> socket.AddressFamily:
-    return socket.AF_INET6
+_DEFAULT_HEADERS = {
+    "User-Agent": useragents.DEFAULT,
+    "Accept-Encoding": DEFAULT_ACCEPT_ENCODING,
+    "Accept": "*/*",
+    "Connection": "keep-alive",
+}
+
+_REDIRECT_STATUS_CODES = (301, 302, 303, 307, 308)
+
+_IMPERSONATE_TARGETS = frozenset(item.value for item in BrowserType)
+
+_IPRESOLVE_V4 = 1
+_IPRESOLVE_V6 = 2
+
+# percent-encodings with lowercase characters, which libcurl converts to uppercase
+_RE_LOWERCASE_PERCENT_ENCODING = re.compile(r"%(?:[a-f][0-9a-fA-F]|[0-9A-F][a-f])")
 
 
-# Never convert percent-encoded characters to uppercase in urllib3>=2.0.0.
-# This is required for sites which compare request URLs byte by byte and return different responses depending on that.
-#
-# https://datatracker.ietf.org/doc/html/rfc3986#section-2.1
-# > The uppercase hexadecimal digits 'A' through 'F' are equivalent to
-# > the lowercase digits 'a' through 'f', respectively.  If two URIs
-# > differ only in the case of hexadecimal digits used in percent-encoded
-# > octets, they are equivalent.  For consistency, URI producers and
-# > normalizers should use uppercase hexadecimal digits for all percent-
-# > encodings.
-class Urllib3UtilUrlPercentReOverride:
-    # noinspection PyProtectedMember
-    _re_percent_encoding: re.Pattern = urllib3.util.url._PERCENT_RE  # type: ignore[attr-defined]
-
-    def __getattr__(self, item):
-        return getattr(self._re_percent_encoding, item)
-
-    # via `_encode_invalid_chars()`:
-    # https://github.com/urllib3/urllib3/blob/2.8.0/src/urllib3/util/url.py#L303-L305
-    # noinspection PyUnusedLocal
-    def subn(self, repl: Any, string: str, count: Any = None) -> tuple[str, int]:
-        return string, len(self._re_percent_encoding.findall(string))
+def is_supported_impersonate_target(target: str) -> bool:
+    return resolve_latest_browser_type(target) in _IMPERSONATE_TARGETS
 
 
-urllib3.util.url._PERCENT_RE = Urllib3UtilUrlPercentReOverride()  # type: ignore[assignment, ty:invalid-assignment]
+def _set_basic_auth(headers: Headers, username: str, password: str) -> None:
+    credentials = b64encode(f"{username}:{password}".encode("latin-1")).decode("ascii")
+    headers["Authorization"] = f"Basic {credentials}"
 
 
-# Monkey-patch urllib3's set_socket_options,
-# so we can filter out certain options which are incompatible based on certain socket attributes.
-# The main intention is to filter out socket options on darwin when setting the network interface by name (see down below).
-def urllib3_set_socket_options(sock: socket.socket, options: list[_TYPE_SOCKET_OPTION] | None) -> None:
-    if not options:
-        return
+def _netrc_auth(url: str) -> tuple[str, str] | None:
+    """Credentials from the ``NETRC`` file, ``~/.netrc`` or ``~/_netrc``, like requests does"""
+    netrc_env = os.environ.get("NETRC")
+    for name in (netrc_env,) if netrc_env is not None else ("~/.netrc", "~/_netrc"):
+        path = Path(name).expanduser()
+        if path.exists():
+            break
+    else:
+        return None
 
-    for opt in _filter_socket_options(sock, options):
-        sock.setsockopt(*opt)
+    try:
+        host = urlsplit(url).hostname
+        entry = netrc(path).authenticators(host) if host else None
+    except (NetrcParseError, OSError):
+        return None
+    if not entry:
+        return None
+
+    login, account, password = entry
+
+    return (login or account or ""), (password or "")
 
 
-def _filter_socket_options(sock: socket.socket, options: list[_TYPE_SOCKET_OPTION]) -> Iterator[_TYPE_SOCKET_OPTION]:
-    for option in options:
-        match sock.family, *option:
-            case socket.AF_INET, socket.IPPROTO_IPV6, *_:
-                pass
-            case socket.AF_INET6, socket.IPPROTO_IP, *_:
-                pass
-            case _:
-                yield option
+def _request_target(url: str, proxies: Mapping[str, str], trust_env: bool) -> str | None:
+    """
+    The exact request target which libcurl needs to send, or ``None`` if the URL doesn't need to be preserved.
+    Some sites compare request URLs byte by byte and return different responses depending on the percent-encodings.
+    """
+    if not _RE_LOWERCASE_PERCENT_ENCODING.search(url):
+        return None
 
+    parsed = urlsplit(url)
+    # resolve dot segments, like libcurl does
+    path = urlsplit(urljoin("http://host", f"/{parsed.path.lstrip('/')}")).path
+    target = f"{path}?{parsed.query}" if parsed.query else path
 
-urllib3.util.connection._set_socket_options = urllib3_set_socket_options  # type: ignore[ty:invalid-assignment]
+    # plain HTTP proxies require the absolute URL, while HTTPS is tunneled
+    if parsed.scheme == "http":
+        proxy = proxies.get("http") or proxies.get("all") or trust_env and getproxies().get("http")
+        if proxy and not proxy.startswith("socks"):
+            return f"http://{parsed.netloc.rpartition('@')[2]}{target}"
+
+    return target
 
 
 class InvalidRedirectURL(InvalidURL):
     pass
 
 
-# requests.Request.__init__ keywords, except for "hooks"
+# Request.__init__ keywords
 _VALID_REQUEST_ARGS = {"method", "url", "headers", "files", "data", "params", "auth", "cookies", "json"}
 
 
 class HTTPSession(Session):
     def __init__(self):
-        super().__init__()
+        super().__init__(response_class=Response)
+        self._pool = ConnectionPool()
 
-        self.headers["User-Agent"] = useragents.DEFAULT
+        # CA bundles from env vars are applied per request, depending on trust_env
+        self.verify = True
+
+        self.headers = Headers(_DEFAULT_HEADERS)
+        self.params: dict = {}
+        self.cookies = Cookies()
+        self.hooks: dict[str, list] = {"response": []}
         self.timeout = 20.0
 
+        self.adapters: dict[str, BaseAdapter] = {}
+        self.mount("https://", HTTPAdapter())
+        self.mount("http://", HTTPAdapter())
         self.mount("file://", FileAdapter())
+
+    @property
+    def cookies(self) -> Cookies:
+        return self._cookies  # type: ignore[return-value, ty:invalid-explicit-return]
+
+    @cookies.setter
+    def cookies(self, cookies) -> None:
+        self._cookies = Cookies(cookies)
+
+    def close(self) -> None:
+        self._pool.clear()
+        super().close()
+
+    def set_impersonate(self, target: str | None) -> None:
+        """
+        Impersonate the TLS and HTTP fingerprints of a web browser, e.g. ``chrome`` or ``firefox147``.
+        ``None`` or ``"none"`` disables impersonation.
+        """
+        if target is not None and target.lower() == "none":
+            target = None
+        if target is not None:
+            target = target.lower()
+            if not is_supported_impersonate_target(target):
+                raise ValueError(f"Unsupported impersonation target: {target!r}")
+
+        self.impersonate = target  # type: ignore[assignment]
+        self._pool.clear()
 
     @classmethod
     def determine_json_encoding(cls, sample: bytes):
@@ -176,85 +245,43 @@ class HTTPSession(Session):
         return parse_xml(res.text, *args, **kwargs)
 
     def set_interface(self, interface: str | None) -> None:
-        connection_pool_kw: dict[str, Any] = {}
-        if interface:
-            iface: str | None = None
-            host: str | None = None
+        """
+        Bind to a network interface or address, using libcurl's ``CURLOPT_INTERFACE`` syntax:
+        ``if!name``, ``host!address`` or ``ifhost!name!address``. Plain values are either addresses or interface names.
+        """
+        if interface and "!" not in interface:
             if is_win32:
-                host = interface
+                interface = f"host!{interface}"
             else:
-                if interface.startswith("if!"):
-                    iface = interface[3:]
-                elif interface.startswith("host!"):
-                    host = interface[5:]
-                elif interface.startswith("ifhost!") and "!" in interface[7:]:
-                    iface, host = interface[7:].split("!", 1)
-                else:
-                    try:
-                        host = str(ip_address(interface))
-                    except ValueError:
-                        iface = interface
+                try:
+                    interface = f"host!{ip_address(interface)}"
+                except ValueError:
+                    interface = f"if!{interface}"
 
-            if iface:
-                if is_linux:
-                    connection_pool_kw["socket_options"] = [
-                        *HTTPConnection.default_socket_options,
-                        (socket.SOL_SOCKET, socket.SO_BINDTODEVICE, iface.encode()),
-                    ]
-                elif is_darwin:  # pragma: no branch
-                    try:
-                        idx = socket.if_nametoindex(iface)
-                    except OSError as err:
-                        log.error(err)
-                    else:
-                        connection_pool_kw["socket_options"] = [
-                            *HTTPConnection.default_socket_options,
-                            (socket.IPPROTO_IP, getattr(socket, "IP_BOUND_IF", 25), idx),
-                            (socket.IPPROTO_IPV6, getattr(socket, "IPV6_BOUND_IF", 125), idx),
-                        ]
-            if host:
-                connection_pool_kw["source_address"] = (host, 0)
-
-        for adapter in self.adapters.values():
-            if not isinstance(adapter, HTTPAdapter):
-                continue
-            adapter.poolmanager.connection_pool_kw.pop("source_address", None)
-            adapter.poolmanager.connection_pool_kw.pop("socket_options", None)
-            adapter.poolmanager.connection_pool_kw.update(connection_pool_kw)
+        self.interface = interface or None
+        self._pool.clear()
 
     def mount(self, prefix: str, adapter: BaseAdapter) -> None:
-        # Update poolmanager connection kwargs for HTTPAdapters mounted after interface options were set
-        if (
-            isinstance(adapter, HTTPAdapter)
-            and "http://" in self.adapters
-            and (https_adapter := self.adapters.get("https://"))
-            and isinstance(https_adapter, HTTPAdapter)
-        ):
-            default_adapter_connection_pool_kw = https_adapter.poolmanager.connection_pool_kw
-            adapter.poolmanager.connection_pool_kw.update({
-                "source_address": default_adapter_connection_pool_kw.get("source_address"),
-                "socket_options": default_adapter_connection_pool_kw.get("socket_options"),
-            })
-        super().mount(prefix, adapter)
+        self.adapters[prefix] = adapter
 
-    # noinspection PyMethodMayBeStatic
+    def get_adapter(self, url: str) -> BaseAdapter:
+        for prefix in sorted(self.adapters, key=len, reverse=True):
+            if url.lower().startswith(prefix.lower()):
+                return self.adapters[prefix]
+
+        raise InvalidSchema(f"No connection adapters were found for {url!r}", 0)
+
     def set_address_family(self, family: socket.AddressFamily | None = None) -> None:
         if family is None:
-            urllib3_util_connection.allowed_gai_family = _original_allowed_gai_family
+            self.curl_options.pop(CurlOpt.IPRESOLVE, None)
         elif family == socket.AF_INET:
-            urllib3_util_connection.allowed_gai_family = allowed_gai_family_inet  # type: ignore[ty:invalid-assignment]
+            self.curl_options[CurlOpt.IPRESOLVE] = _IPRESOLVE_V4
         elif family == socket.AF_INET6:  # pragma: no branch
-            urllib3_util_connection.allowed_gai_family = allowed_gai_family_inet6  # type: ignore[ty:invalid-assignment]
+            self.curl_options[CurlOpt.IPRESOLVE] = _IPRESOLVE_V6
+        self._pool.clear()
 
     def disable_dh(self, disable: bool = True) -> None:
-        adapter: HTTPAdapter
-        if disable:
-            adapter = TLSNoDHAdapter()
-        else:
-            adapter = HTTPAdapter()
-        previous = cast("HTTPAdapter", self.adapters.get("https://", adapter))
-        adapter.poolmanager.connection_pool_kw.update(previous.poolmanager.connection_pool_kw)
-        self.mount("https://", adapter)
+        self.mount("https://", TLSNoDHAdapter() if disable else HTTPAdapter())
 
     def set_cookies_from_file(self, file: Path | str):
         path = Path(file).expanduser().resolve()
@@ -269,39 +296,28 @@ class HTTPSession(Session):
         self.cookies.update(cookiejar)
 
     def get_redirect_target(self, resp: Response) -> str | None:
-        target = super().get_redirect_target(resp)
-        if not target or not resp.request.url:
-            return target
+        if resp.status_code not in _REDIRECT_STATUS_CODES or "Location" not in resp.headers:
+            return None
 
-        scheme_source = urlparse(resp.request.url).scheme.lower()
-        scheme_target = urlparse(target).scheme.lower() or scheme_source
+        target = resp.headers["Location"]
+        # header values are decoded as latin-1, but the URL may be UTF-8 encoded
+        try:
+            target = str(target).encode("latin-1").decode("utf-8")
+        except UnicodeError:
+            pass
+
+        assert resp.request is not None
+        source = resp.request.url
+        target = urljoin(source, target)
+        scheme_source = urlsplit(source).scheme.lower()
+        scheme_target = urlsplit(target).scheme.lower()
 
         # Only permit same-scheme redirections
         # or redirections to https:// from any other protocol (including protocols with custom adapters)
         if scheme_target == scheme_source or scheme_target == "https":
             return target
 
-        raise InvalidRedirectURL(f"Disallowed redirection to {scheme_target}:// URL from {resp.request.url}")
-
-    def resolve_redirects(self, *args, **kwargs):
-        yield_requests = kwargs.get("yield_requests", False)
-        try:
-            yield from super().resolve_redirects(*args, **kwargs)
-        except InvalidRedirectURL:
-            # Depending on the value of yield_requests, we need to either stop the generator,
-            # or keep raising the InvalidRedirectURL exception from the inner get_redirect_target() call:
-            # 1. allow_redirects=False can be set by the user when making requests.
-            #    Then no redirection history is built, but a PreparedRequest is set on the response's _next attr by calling
-            #    resolve_redirects(yield_requests=True) and only getting the first item of this generator. We therefore must
-            #    stop it instead of raising InvalidRedirectURL, since we want the request to complete regularly.
-            # 2. allow_redirects=True is the default behavior when making requests.
-            #    A redirection history is built and each individual hop inside resolve_redirects(yield_requests=False)
-            #    calls send(allow_redirects=False), which itself calls resolve_redirects(yield_requests=True), like in 1.
-            #    The outer resolve_redirects(yield_requests=False) call however should keep raising InvalidRedirectURL,
-            #    as we want the redirection chain to fail immediately with the right error in case a redirection is not allowed.
-            if yield_requests:
-                return
-            raise
+        raise InvalidRedirectURL(f"Disallowed redirection to {scheme_target}:// URL from {source}", 0)
 
     def resolve_url(self, url):
         """Resolves any redirects and returns the final URL."""
@@ -311,32 +327,254 @@ class HTTPSession(Session):
     def valid_request_args(**req_keywords) -> dict:
         return {k: v for k, v in req_keywords.items() if k in _VALID_REQUEST_ARGS}
 
+    def prepare_request(self, request: Request) -> PreparedRequest:
+        """Prepare a request with the session context, which might add params, headers, cookies, etc."""
+        prepared, cookies = self._prepare(request)
+
+        jar = Cookies(self.cookies)
+        if cookies:
+            jar.update(cookies)
+        if "Cookie" not in prepared.headers and (value := cookie_header(jar.jar, prepared.url)):
+            prepared.headers["Cookie"] = value
+
+        return prepared
+
+    def _prepare(self, request: Request) -> tuple[PreparedRequest, Any]:
+        params = request.params
+        if isinstance(params, (str, bytes)):
+            url = encode_url(encode_url(request.url, self.params), params)
+        else:
+            if params is not None and not isinstance(params, dict):
+                params = dict(params.items() if isinstance(params, SupportsItems) else params)
+            url = encode_url(request.url, {**(self.params or {}), **(params or {})})
+
+        headers = merge_headers(self.headers, request.headers)
+        method = request.method.upper()
+        body = encode_body(request.data, request.json, headers)
+        if body is not None:
+            headers["Content-Length"] = str(len(body))
+        elif method in ("POST", "PUT", "PATCH"):
+            headers["Content-Length"] = "0"
+        prepared = PreparedRequest(method, url, headers, body)
+
+        if auth := request.auth or self.auth:
+            _set_basic_auth(prepared.headers, *auth)
+        else:
+            self._apply_netrc_auth(prepared)
+
+        return prepared, request.cookies
+
+    def _apply_netrc_auth(self, request: PreparedRequest) -> None:
+        if self.trust_env and (auth := _netrc_auth(request.url)):
+            _set_basic_auth(request.headers, *auth)
+
     def prepare_new_request(self, **req_keywords) -> PreparedRequest:
         valid_args = self.valid_request_args(**req_keywords)
         valid_args.setdefault("method", "GET")
-        request = Request(**valid_args)
 
-        # prepare request with the session context, which might add params, headers, cookies, etc.
-        return self.prepare_request(request)
+        return self.prepare_request(Request(**valid_args))
 
-    def request(
+    def _send_curl(
+        self,
+        request: PreparedRequest,
+        adapter: HTTPAdapter,
+        *,
+        cookies: Any,
+        stream: bool,
+        timeout: Any,
+        verify: Any,
+        cert: Any,
+        proxies: dict[str, str],
+    ) -> Response:
+        """Send a single request via libcurl, without following any redirects"""
+        # libcurl supports many more protocols, like file:// or ftp://
+        if urlsplit(request.url).scheme not in ("http", "https"):
+            raise InvalidSchema(f"Unsupported URL scheme: {request.url!r}", 0)
+        if verify is True and self.trust_env:
+            verify = os.environ.get("REQUESTS_CA_BUNDLE") or os.environ.get("CURL_CA_BUNDLE") or True
+
+        headers = Headers(request.headers)
+        impersonate = self.impersonate
+        if impersonate:
+            # let curl-impersonate set the browser's headers, unless they've been changed
+            for name, default in _DEFAULT_HEADERS.items():
+                if headers.get(name) == default:
+                    del headers[name]
+        elif "Accept" not in headers:
+            # prevent curl from adding a default value
+            headers["Accept"] = None
+        if "Content-Type" not in headers and (request.body is not None or request.method in ("POST", "PUT", "PATCH")):
+            # prevent curl and curl_cffi from adding a default content type
+            headers["Content-Type"] = None
+
+        # like requests, apply the timeout to connecting and to stalled transfers, not to the total transfer duration
+        connect_timeout, read_timeout = timeout if isinstance(timeout, tuple) else (timeout, timeout)
+        adapter_options = adapter.get_curl_options(verify)
+        if impersonate:
+            # these would change the browser's TLS fingerprint
+            for option in (CurlOpt.SSL_CIPHER_LIST, CurlOpt.SSL_ENABLE_TICKET):
+                adapter_options.pop(option, None)
+        options = (
+            self.curl_options
+            | adapter_options
+            | {
+                CurlOpt.CONNECTTIMEOUT_MS: int((connect_timeout or 0) * 1000),
+            }
+        )
+
+        # browsers use HTTP/2, but keep using HTTP/1.1 otherwise
+        http_version = None if impersonate else CurlHttpVersion.V1_1
+        if not impersonate and (target := _request_target(request.url, proxies, self.trust_env)):
+            options[CurlOpt.REQUEST_TARGET] = target
+
+        if log.isEnabledFor(TRACE):
+            log.trace(f"* {request.method} {request.url} (impersonate: {impersonate or 'none'})")
+            options[CurlOpt.VERBOSE] = 1
+            options.setdefault(CurlOpt.DEBUGFUNCTION, _log_curl_debug)
+
+        parsed = urlsplit(request.url)
+
+        return http_transport.send(
+            self,
+            self._pool,
+            f"{parsed.scheme}://{parsed.netloc}",
+            stream=stream,
+            read_timeout=read_timeout,
+            method=request.method,
+            url=request.url,
+            content=request.body,
+            params_list=[None, None],
+            headers_list=[None, headers],
+            cookies_list=[self.cookies, cookies],
+            timeout=None,
+            allow_redirects=False,
+            proxies_list=[None, proxies],
+            proxy_auth=self.proxy_auth,
+            trust_env=self.trust_env,
+            verify_list=[None, verify],
+            cert=cert,
+            accept_encoding=headers.get("Accept-Encoding") or DEFAULT_ACCEPT_ENCODING,
+            impersonate=impersonate,
+            default_headers=bool(impersonate),
+            quote=False,
+            http_version=http_version,
+            interface=self.interface,
+            curl_options=options,
+        )
+
+    def send(self, request: PreparedRequest, *, cookies: Any = None, hooks: Any = None, **kwargs) -> Response:
+        """Send a single prepared request, using the transport adapter mounted for its URL"""
+        adapter = self.get_adapter(request.url)
+        start = perf_counter()
+
+        if isinstance(adapter, HTTPAdapter):
+            response = self._send_curl(request, adapter, cookies=cookies, **kwargs)
+        else:
+            response = adapter.send(request, **kwargs)
+
+        response.elapsed = timedelta(seconds=perf_counter() - start)
+        response.request = request  # type: ignore[assignment, ty:invalid-assignment]
+
+        response_hooks = [*self.hooks.get("response", [])]
+        if hook := (hooks or {}).get("response"):
+            response_hooks = [hook] if callable(hook) else list(hook)
+        for func in response_hooks:
+            response = func(response, **kwargs) or response
+
+        return response
+
+    def _request_following_redirects(
+        self,
+        request: Request,
+        allow_redirects: bool,
+        hooks: Any,
+        stream: bool,
+        **kwargs,
+    ) -> Response:
+        prepared, cookies = self._prepare(request)
+        history: list[Response] = []
+
+        while True:
+            response = self.send(prepared, cookies=cookies, hooks=hooks, stream=stream, **kwargs)
+
+            try:
+                target = self.get_redirect_target(response)
+            except InvalidRedirectURL:
+                if allow_redirects:
+                    response.close()
+                    raise
+                break
+
+            if target is None:
+                break
+
+            redirected = self._redirect_request(prepared, response.status_code, target)
+            if not allow_redirects:
+                response.next = redirected
+                break
+
+            if len(history) >= self.max_redirects:
+                response.close()
+                raise TooManyRedirects(f"Exceeded {self.max_redirects} redirects.", 0, response)
+
+            # consume the response body, so that the connection can be reused
+            response.drain()
+            response.close()
+            history.append(response)
+
+            # don't send request cookies to other hosts
+            if urlsplit(target).hostname != urlsplit(prepared.url).hostname:
+                cookies = None
+            self._apply_netrc_auth(redirected)
+            prepared = redirected
+
+        response.history = history  # type: ignore[assignment, ty:invalid-assignment]
+        if not stream:
+            _ = response.content
+
+        return response
+
+    @staticmethod
+    def _redirect_request(request: PreparedRequest, status_code: int, url: str) -> PreparedRequest:
+        redirected = request.copy()
+        # like requests, don't add an empty path to redirect targets
+        redirected.url = requote_uri(url)
+
+        if status_code == 303 and request.method != "HEAD" or status_code in (301, 302) and request.method == "POST":
+            redirected.method = "GET"
+            redirected.body = None
+            for header in ("Content-Length", "Content-Type", "Transfer-Encoding"):
+                redirected.headers.pop(header, None)
+
+        redirected.headers.pop("Cookie", None)
+        redirected.headers.pop("Host", None)
+
+        # strip credentials when redirecting to a different origin, except when upgrading from http to https
+        old, new = urlsplit(request.url), urlsplit(redirected.url)
+        upgrade = (old.scheme, old.port, new.scheme, new.port) in (("http", None, "https", None), ("http", 80, "https", 443))
+        if old.hostname != new.hostname or not upgrade and (old.scheme, old.port) != (new.scheme, new.port):
+            redirected.headers.pop("Authorization", None)
+
+        return redirected
+
+    def request(  # type: ignore[override, ty:incompatible-method-override]
         self,
         method: str,
-        url: _rq_t.UriType,
-        params: _rq_t.ParamsType = None,
-        data: _rq_t.DataType = None,
+        url: str | bytes,
+        params: Any = None,
+        data: Any = None,
         headers: Mapping[str, str | bytes] | None = None,
-        cookies: RequestsCookieJar | CookieJar | dict[str, str] | None = None,
-        files: _rq_t.FilesType = None,
-        auth: _rq_t.AuthType = None,
-        timeout: _rq_t.TimeoutType = None,
+        cookies: Any | None = None,
+        files: Any = None,
+        auth: tuple[str, str] | None = None,
+        timeout: float | tuple[float, float] | None = None,
         allow_redirects: bool = True,
         proxies: dict[str, str] | None = None,
-        hooks: _rq_t.HooksInputType | None = None,
+        hooks: Mapping[str, Any] | None = None,
         stream: bool | None = None,
-        verify: _rq_t.VerifyType | None = None,
-        cert: _rq_t.CertType = None,
-        json: _rq_t.JsonType = None,
+        verify: bool | str | None = None,
+        cert: str | tuple[str, str] | None = None,
+        json: Any = None,
         # streamlink options
         acceptable_status: Sequence[int] | None = None,
         encoding: str | None = None,
@@ -353,34 +591,36 @@ class HTTPSession(Session):
         timeout = timeout or self.timeout
 
         if session:
-            headers = dict(headers or {}) | dict(session.headers or {})
+            headers = dict(headers or {}) | dict(session.headers or {})  # type: ignore[ty:invalid-assignment]
             if isinstance(params, SupportsItems):
-                params = dict(params.items()) | session.params  # type: ignore[ty:unsupported-operator]
+                params = dict(params.items()) | session.params
             elif params and not isinstance(params, (str, bytes)):
-                params = dict(params) | session.params  # type: ignore[ty:unsupported-operator]
+                params = dict(params) | session.params
             else:
                 params = session.params
 
         attempt = 0
         while True:
             try:
-                res = super().request(
-                    method,
-                    url,
-                    params=params,
-                    data=data,
-                    headers=headers,
-                    cookies=cookies,
-                    files=files,
-                    auth=auth,
-                    timeout=timeout,
+                res = self._request_following_redirects(
+                    Request(
+                        method=method,
+                        url=url,  # type: ignore[ty:invalid-argument-type]
+                        params=params,
+                        data=data,
+                        headers=headers,
+                        cookies=cookies,
+                        files=files,
+                        auth=auth,
+                        json=json,
+                    ),
                     allow_redirects=allow_redirects,
-                    proxies=proxies,
                     hooks=hooks,
-                    stream=stream,
-                    verify=verify,
-                    cert=cert,
-                    json=json,
+                    stream=bool(stream),
+                    timeout=timeout,
+                    proxies=dict(self.proxies) | (proxies or {}),
+                    verify=self.verify if verify is None else verify,
+                    cert=cert or self.cert,
                 )
                 if raise_for_status and res.status_code not in acceptable_status:
                     res.raise_for_status()
@@ -405,59 +645,22 @@ class HTTPSession(Session):
 
         return res
 
+    # the verb methods of curl_cffi's Session call self.request(), but with a different default for HEAD requests
+    def head(self, url, **kwargs):
+        kwargs.setdefault("allow_redirects", False)
+        return self.request("HEAD", url, **kwargs)
 
-class SSLContextAdapter(HTTPAdapter):
-    # noinspection PyMethodMayBeStatic
-    def get_ssl_context(self) -> ssl.SSLContext:
-        ctx = create_urllib3_context()
-        ctx.load_default_certs()
+    def get(self, url, params=None, **kwargs):
+        return self.request("GET", url, params=params, **kwargs)
 
-        # disable weak digest ciphers by default
-        ciphers = ":".join(cipher["name"] for cipher in ctx.get_ciphers())
-        ciphers += ":!SHA1"
-        ctx.set_ciphers(ciphers)
+    def post(self, url, data=None, json=None, **kwargs):
+        return self.request("POST", url, data=data, json=json, **kwargs)
 
-        return ctx
+    def put(self, url, data=None, **kwargs):
+        return self.request("PUT", url, data=data, **kwargs)
 
-    def init_poolmanager(self, *args, **kwargs):
-        kwargs["ssl_context"] = self.get_ssl_context()
-        return super().init_poolmanager(*args, **kwargs)
-
-    def proxy_manager_for(self, *args, **kwargs):
-        kwargs["ssl_context"] = self.poolmanager.connection_pool_kw["ssl_context"]
-        return super().proxy_manager_for(*args, **kwargs)
-
-    def send(self, *args, verify=True, **kwargs):
-        # Always update the `check_hostname` and `verify_mode` attributes of our custom `SSLContext` before sending a request:
-        # If `verify` is `False`, then `requests` will set `cert_reqs=ssl.CERT_NONE` on the `HTTPSConnectionPool` object,
-        # which leads to `SSLContext` incompatibilities later on in `urllib3.connection._ssl_wrap_socket_and_match_hostname()`
-        # due to the default values of our `SSLContext`, namely `check_hostname=True` and `verify_mode=ssl.CERT_REQUIRED`.
-        if ssl_context := self.poolmanager.connection_pool_kw.get("ssl_context"):  # pragma: no branch
-            ssl_context.check_hostname = bool(verify)
-            ssl_context.verify_mode = ssl.CERT_NONE if not verify else ssl.CERT_REQUIRED
-        return super().send(*args, verify=verify, **kwargs)
-
-
-class TLSNoDHAdapter(SSLContextAdapter):
-    def get_ssl_context(self) -> ssl.SSLContext:
-        ctx = super().get_ssl_context()
-
-        # disable DH ciphers
-        ciphers = ":".join(cipher["name"] for cipher in ctx.get_ciphers())
-        ciphers += ":!DH"
-        ctx.set_ciphers(ciphers)
-
-        return ctx
-
-
-class TLSSecLevel1Adapter(SSLContextAdapter):
-    def get_ssl_context(self) -> ssl.SSLContext:
-        ctx = super().get_ssl_context()
-
-        # https://www.openssl.org/docs/manmaster/man3/SSL_CTX_set_security_level.html
-        ctx.set_ciphers("DEFAULT:@SECLEVEL=1")
-
-        return ctx
+    def patch(self, url, data=None, **kwargs):
+        return self.request("PATCH", url, data=data, **kwargs)
 
 
 __all__ = ["HTTPSession", "SSLContextAdapter", "TLSNoDHAdapter", "TLSSecLevel1Adapter"]

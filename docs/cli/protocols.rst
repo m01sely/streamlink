@@ -86,13 +86,13 @@ Parameters are passed to the following methods of their respective stream implem
       - Method references
     * - ``httpstream://``
       - - :py:meth:`streamlink.stream.HTTPStream`
-        - :py:meth:`requests.Session.request`
+        - :py:meth:`streamlink.session.http.HTTPSession.request`
     * - ``hls://``
       - - :py:meth:`streamlink.stream.HLSStream.parse_variant_playlist`
         - :py:meth:`streamlink.stream.HLSStream`
         - :py:meth:`streamlink.stream.MuxedHLSStream`
-        - :py:meth:`requests.Session.request`
+        - :py:meth:`streamlink.session.http.HTTPSession.request`
     * - ``dash://``
       - - :py:meth:`streamlink.stream.DASHStream.parse_manifest`
         - :py:meth:`streamlink.stream.DASHStream`
-        - :py:meth:`requests.Session.request`
+        - :py:meth:`streamlink.session.http.HTTPSession.request`

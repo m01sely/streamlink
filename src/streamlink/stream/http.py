@@ -13,13 +13,14 @@ if TYPE_CHECKING:
 
 class HTTPStream(Stream):
     """
-    An HTTP stream using the :mod:`requests` library.
+    An HTTP stream using the :mod:`curl_cffi` library.
     """
 
     __shortname__ = "http"
 
     args: dict
-    """A dict of keyword arguments passed to :meth:`requests.Session.request`, such as method, headers, cookies, etc."""
+    """A dict of keyword arguments passed to
+    :meth:`streamlink.session.http.HTTPSession.request`, such as method, headers, cookies, etc."""
 
     def __init__(
         self,
@@ -32,7 +33,7 @@ class HTTPStream(Stream):
         :param session: Streamlink session instance
         :param url: The URL of the HTTP stream
         :param buffered: Wrap stream output in an additional reader-thread
-        :param kwargs: Additional keyword arguments passed to :meth:`requests.Session.request`
+        :param kwargs: Additional keyword arguments passed to :meth:`streamlink.session.http.HTTPSession.request`
         """
 
         super().__init__(session)
@@ -57,10 +58,10 @@ class HTTPStream(Stream):
     @property
     def url(self) -> str:
         """
-        The URL to the stream, prepared by :mod:`requests` with parameters read from :attr:`args`.
+        The URL to the stream, prepared by the HTTP session with parameters read from :attr:`args`.
         """
 
-        return self.session.http.prepare_new_request(**self.args).url  # type: ignore[return-value, ty:invalid-explicit-return]
+        return self.session.http.prepare_new_request(**self.args).url  # type: ignore[return-value]
 
     def open(self):
         reqargs = self.session.http.valid_request_args(**self.args)

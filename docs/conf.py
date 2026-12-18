@@ -78,7 +78,7 @@ autosectionlabel_prefix_document = True
 
 intersphinx_mapping = {
     # "python": ("https://docs.python.org/3", None),
-    "requests": ("https://requests.readthedocs.io/en/stable/", None),
+    "curl_cffi": ("https://curl-cffi.readthedocs.io/en/latest/", None),
 }
 
 intersphinx_timeout = 60

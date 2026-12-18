@@ -7,10 +7,9 @@ from contextlib import contextmanager, suppress
 from time import time
 from typing import TYPE_CHECKING, Any, ClassVar, cast
 
-from requests import Response
-
 from streamlink.exceptions import PluginError, StreamError
 from streamlink.logger import getLogger
+from streamlink.session.http_models import Response
 from streamlink.stream.dash.manifest import MPD, freeze_timeline
 from streamlink.stream.dash.segment import DASHSegment
 from streamlink.stream.ffmpegmux import FFMPEGMuxer
@@ -237,7 +236,7 @@ class DASHStream(Stream):
         :param video_representation: Video representation
         :param audio_representation: Audio representation
         :param duration: Number of seconds until ending the stream
-        :param kwargs: Additional keyword arguments passed to :meth:`requests.Session.request`
+        :param kwargs: Additional keyword arguments passed to :meth:`streamlink.session.http.HTTPSession.request`
         """
 
         super().__init__(session)
@@ -306,7 +305,8 @@ class DASHStream(Stream):
         :param period: Which MPD period to use (index number (int) or ``id`` attribute (str)) for finding representations
         :param with_video_only: Also return video-only streams, otherwise only return muxed streams
         :param with_audio_only: Also return audio-only streams, otherwise only return muxed streams
-        :param kwargs: Additional keyword arguments passed to :class:`DASHStream` or :meth:`requests.Session.request`
+        :param kwargs: Additional keyword arguments passed to :class:`DASHStream` or
+        :meth:`streamlink.session.http.HTTPSession.request`
         """
 
         manifest, mpd_params = cls.fetch_manifest(session, url_or_manifest, **kwargs)

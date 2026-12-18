@@ -8,10 +8,9 @@ from types import SimpleNamespace
 from typing import TYPE_CHECKING
 from unittest.mock import patch
 
-import requests_mock
-
 from streamlink import Streamlink
 from streamlink.stream.hls import HLSStream, HLSStreamWorker as _HLSStreamWorker, HLSStreamWriter as _HLSStreamWriter
+from tests import http_mock as requests_mock
 from tests.testutils.handshake import Handshake
 
 
